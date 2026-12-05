@@ -14,9 +14,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
+      - name: Fetch only standalone Omega source at exact commit
+        run: |
+          git init -q
+          git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir -p omega
+          git show FETCH_HEAD:omega/scanner.cjs > omega/scanner.cjs
       - name: Verify standalone scanner
         run: |
           node --version
