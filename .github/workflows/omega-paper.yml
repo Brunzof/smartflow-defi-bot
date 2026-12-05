@@ -12,33 +12,45 @@ concurrency:
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - name: Fetch only standalone Omega source at exact commit
         run: |
           git init -q
           git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          mkdir -p omega
-          git show FETCH_HEAD:omega/scanner.cjs > omega/scanner.cjs
-          git show FETCH_HEAD:omega/valuation.cjs > omega/valuation.cjs
-      - name: Verify standalone scanner
+          mkdir -p omega evidence
+          for file in scanner valuation dashboard; do git show "FETCH_HEAD:omega/$file.cjs" > "omega/$file.cjs"; done
+      - name: Verify standalone modules
         run: |
           node --version
           node omega/scanner.cjs --self-test
           node omega/valuation.cjs --self-test
-      - name: Read public live orders
+          node omega/dashboard.cjs --self-test
+      - name: Collect three bounded live snapshots
         run: |
-          node omega/scanner.cjs > omega-raw.json
-          node omega/valuation.cjs omega-raw.json > omega-report.json
-          node -e 'console.log(JSON.stringify(require("./omega-report.json").valuation));'
-          node -e 'const s=require("./omega-report.json").chainState; console.log(JSON.stringify({chainState:s.sourceStatus,checked:s.checked,eligible:s.eligible,block:s.block?.number,statuses:Object.values(s.orders).map(x=>x.status)}));'
-          node -e 'const r=require("./omega-report.json"); for(const s of r.scans) console.log(JSON.stringify({scenario:s.scenario,received:s.received,accepted:s.accepted,examined:s.examined,candidates:s.candidateCount,rejected:s.rejected,netProfit:s.netProfit}));'
-          node -e 'const r=require("./omega-report.json"); console.log("## Omega paper research — not realized profit"); for(const s of r.scans) console.log("- "+s.scenario+": "+s.received+" received, "+s.accepted+" accepted, "+s.examined+" combinations, "+s.candidateCount+" unverified candidates; rejected: "+JSON.stringify(s.rejected));' >> "$GITHUB_STEP_SUMMARY"
-      - name: Retain JSON evidence
-        if: success()
+          for i in 1 2 3; do
+            node omega/scanner.cjs > "$RUNNER_TEMP/omega-raw.json"
+            node omega/valuation.cjs "$RUNNER_TEMP/omega-raw.json" > "evidence/report-$i.tmp"
+            mv "evidence/report-$i.tmp" "evidence/report-$i.json"
+            node -e 'const r=require("./"+process.argv[1]); console.log(JSON.stringify({snapshot:r.retrievedAt,chain:r.chainState.sourceStatus,checked:r.chainState.checked,price:r.valuation.priceSourceStatus,gas:r.valuation.gasSourceStatus,scans:r.scans.map(s=>({scenario:s.scenario,received:s.received,accepted:s.accepted,examined:s.examined,candidates:s.candidateCount,rejected:s.rejected}))}));' "evidence/report-$i.json"
+            if [ "$i" -lt 3 ]; then sleep 10; fi
+          done
+      - name: Build offline Arabic dashboard
+        if: always()
+        run: |
+          shopt -s nullglob
+          reports=(evidence/report-*.json)
+          if [ "${#reports[@]}" -eq 0 ]; then exit 1; fi
+          node omega/dashboard.cjs "${reports[@]}" > evidence/index.html
+          node -e 'for(const p of process.argv.slice(1)){const r=require("./"+p);const s=r.scans.find(x=>x.scenario==="conservative");console.log("- "+r.retrievedAt+": "+s.received+" received, "+s.accepted+" accepted, "+s.candidateCount+" unverified candidates; realized profit not measured");}' "${reports[@]}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain reports and dashboard
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: omega-paper-report
-          path: omega-report.json
+          path: |
+            evidence/report-*.json
+            evidence/index.html
+          if-no-files-found: warn
           retention-days: 3
