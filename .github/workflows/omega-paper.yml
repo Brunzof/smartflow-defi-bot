@@ -20,7 +20,7 @@ jobs:
           git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           mkdir -p omega evidence
-          for file in scanner valuation dashboard census; do git show "FETCH_HEAD:omega/$file.cjs" > "omega/$file.cjs"; done
+          for file in scanner valuation dashboard census cow-census; do git show "FETCH_HEAD:omega/$file.cjs" > "omega/$file.cjs"; done
       - name: Verify standalone modules
         run: |
           node --version
@@ -28,6 +28,7 @@ jobs:
           node omega/valuation.cjs --self-test
           node omega/dashboard.cjs --self-test
           node omega/census.cjs --self-test
+          node omega/cow-census.cjs --self-test
       - name: Collect three bounded live snapshots
         run: |
           for i in 1 2 3; do
@@ -42,6 +43,11 @@ jobs:
           node omega/census.cjs > evidence/census.json
           node -e 'const r=require("./evidence/census.json");for(const {hashes,...n} of r.networks)console.log(JSON.stringify(n));'
           node -e 'const r=require("./evidence/census.json");console.log("## Market census (not executable opportunities)");for(const n of r.networks)console.log("- "+n.network+": "+n.status+", unique open orders "+(n.uniqueOpen??"unknown"));' >> "$GITHUB_STEP_SUMMARY"
+      - name: Public CoW competition census
+        run: |
+          node omega/cow-census.cjs > evidence/cow-census.json
+          node -e 'const r=require("./evidence/cow-census.json");for(const n of r.networks)console.log(JSON.stringify(n));'
+          node -e 'const r=require("./evidence/cow-census.json");console.log("## Historical CoW competitions (not live orders or profit)");for(const n of r.networks)console.log("- "+n.network+": "+n.status+", auction orders "+(n.uniqueAuctionOrders??"unknown")+", known solvers "+(n.uniqueKnownSolvers??"unknown"));' >> "$GITHUB_STEP_SUMMARY"
       - name: Build offline Arabic dashboard
         if: always()
         run: |
@@ -59,5 +65,6 @@ jobs:
             evidence/report-*.json
             evidence/index.html
             evidence/census.json
+            evidence/cow-census.json
           if-no-files-found: warn
           retention-days: 3
