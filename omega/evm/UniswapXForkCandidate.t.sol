@@ -58,7 +58,7 @@ contract ForkOnlyFiller {
 }
 contract UniswapXForkCandidateTest {
  VmFork private constant vm=VmFork(address(uint160(uint256(keccak256("hevm cheat code")))));
- address private constant REACTOR=0x00000011f84b9aa48e5f8aa8b9897600006289be;
+ address private constant REACTOR=address(bytes20(hex"00000011f84b9aa48e5f8aa8b9897600006289be"));
  function testCurrentCandidateLocalOnly() external {
   string memory data=vm.readFile(vm.envString("OMEGA_CASE_PATH"));
   uint256 height=vm.parseJsonUint(data,".block");
