@@ -14,7 +14,7 @@ function quoteSummary(q,amount,input=USDC,output=SOL){
 function roundTrip(a,b,elapsedMs){
  if(!Number.isSafeInteger(elapsedMs)||elapsedMs<0||elapsedMs>15000||a?.status!=="INDICATIVE_QUOTE_ONLY"||b?.status!=="INDICATIVE_QUOTE_ONLY"||a.inputMint!==USDC||a.outputMint!==SOL||b.inputMint!==SOL||b.outputMint!==USDC||a.expectedOutputAtoms!==b.inputAtoms||!qty(a.inputAtoms)||!qty(b.expectedOutputAtoms))throw Error("unmatched or stale quote pair");
  const start=BigInt(a.inputAtoms),end=BigInt(b.expectedOutputAtoms);
- return {status:"SEQUENTIAL_QUOTE_ESTIMATE_ONLY",startUSDCAtoms:start.toString(),returnUSDCAtoms:end.toString(),differenceUSDCAtoms:(end-start).toString(),differenceBps:((end-start)*10000n/start).toString(),elapsedMs,networkFeesIncluded:false,profitVerified:false};
+ return {status:"SEQUENTIAL_QUOTE_ESTIMATE_ONLY",startUSDCAtoms:start.toString(),returnUSDCAtoms:end.toString(),differenceUSDCAtoms:(end-start).toString(),differenceBpsNumerator:((end-start)*10000n).toString(),differenceBpsDenominator:start.toString(),differenceMicroBps:((end-start)*10000000000n/start).toString(),differenceSign:end===start?"ZERO":end>start?"POSITIVE":"NEGATIVE",elapsedMs,networkFeesIncluded:false,profitVerified:false};
 }
 async function getQuote(input,output,amount){
  const url=new URL("https://api.jup.ag/swap/v2/order");
@@ -43,13 +43,19 @@ function selfTest(){
  assert.equal(feeScenario(100000n,50,10000),"0");
  const forward=quoteSummary(q,q.inAmount);
  const back=quoteSummary({...q,inputMint:SOL,outputMint:USDC,inAmount:q.outAmount,outAmount:"9900000"},q.outAmount,SOL,USDC);
- assert.equal(roundTrip(forward,back,1000).differenceBps,"-100");
+ assert.equal(roundTrip(forward,back,1000).differenceMicroBps,"-100000000");
  assert.equal(roundTrip(forward,{...back,expectedOutputAtoms:"10100000"},1000).differenceUSDCAtoms,"100000");
  assert.throws(()=>roundTrip(forward,{...back,inputAtoms:"5"},1000));
  assert.throws(()=>roundTrip(forward,back,15001));
  assert.throws(()=>roundTrip(forward,back,-1));
  assert.throws(()=>roundTrip(back,forward,1000));
- console.log(JSON.stringify({passed:16}));
+ const tiny=roundTrip(forward,{...back,expectedOutputAtoms:"9999999"},1000);
+ assert.equal(tiny.differenceSign,"NEGATIVE");
+ assert.equal(tiny.differenceMicroBps,"-1000");
+ assert.equal(tiny.differenceBpsNumerator,"-10000");
+ assert.equal(tiny.differenceBpsDenominator,"10000000");
+ assert.equal(roundTrip(forward,{...back,expectedOutputAtoms:forward.inputAtoms},1000).differenceSign,"ZERO");
+ console.log(JSON.stringify({passed:21}));
 }
 async function main(){
  if(process.argv.includes("--self-test"))return selfTest();
