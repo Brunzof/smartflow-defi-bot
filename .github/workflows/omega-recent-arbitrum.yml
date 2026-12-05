@@ -2,7 +2,7 @@ name: Omega recent published Arbitrum auction
 on:
   push:
     branches: [smartflow-omega-rapid-mvp]
-    paths: ['.github/workflows/omega-recent-arbitrum.yml']
+    paths: ['.github/workflows/omega-recent-arbitrum.yml', 'omega/cow-historical-limits.cjs']
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,7 +27,7 @@ jobs:
       - name: Observe latest public competition without submitting orders
         run: |
           node omega/cow-historical-limits.cjs --recent-arbitrum > evidence/recent-arbitrum.json
-          node -e 'const r=require("./evidence/recent-arbitrum.json");console.log(JSON.stringify(r));console.log("## Recent published auction (historical research only)");console.log("- Auction: "+r.report.auctionId);console.log("- Historical state: "+(r.report.historicalState?.status??"UNKNOWN"));console.log("- Settlement and profit not verified");' | tee "$GITHUB_STEP_SUMMARY"
+          node -e 'const r=require("./evidence/recent-arbitrum.json");console.log(JSON.stringify(r));console.log("## Recent published auction (historical research only)");console.log("- Auction: "+r.report.auctionId);console.log("- Historical state: "+(r.report.historicalState?.status??"UNKNOWN"));console.log("- Shortlist checked: "+(r.report.historicalState?.shortlist?.selected??"unknown"));console.log("- Partial state checks passed: "+(r.report.historicalState?.shortlist?.passed??"unknown"));console.log("- Rejected: "+(r.report.historicalState?.shortlist?.rejected??"unknown"));console.log("- Unknown: "+(r.report.historicalState?.shortlist?.unknown??"unknown"));console.log("- Settlement and profit not verified");' | tee "$GITHUB_STEP_SUMMARY"
       - name: Preserve aggregate evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
