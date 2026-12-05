@@ -1,0 +1,46 @@
+name: Omega bounded market monitor
+on:
+  push:
+    branches: [smartflow-omega-rapid-mvp]
+    paths: ['.github/workflows/omega-monitor.yml','omega/monitor.cjs']
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: omega-bounded-monitor
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.repository == 'Brunzof/smartflow-defi-bot' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch exact read-only sources
+        run: |
+          git init -q
+          git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir -p omega evidence
+          for file in scanner monitor; do git show "FETCH_HEAD:omega/$file.cjs" > "omega/$file.cjs"; done
+      - name: Test monitor and scanner
+        run: |
+          node omega/scanner.cjs --self-test
+          node omega/monitor.cjs --self-test
+      - name: Observe 12 bounded market snapshots
+        run: |
+          set +e
+          node omega/monitor.cjs > evidence/monitor.json
+          rc=$?
+          set -e
+          node -e 'const r=require("./evidence/monitor.json"); const {samples,limitations,...summary}=r; console.log(JSON.stringify(summary)); console.log("## Bounded paper monitor"); console.log("- Successful samples: "+r.successful+"/"+r.attempted); console.log("- Distinct observed order hashes: "+r.distinctObservedOrderHashes); console.log("- Unverified candidate groups: "+r.distinctDisplayedGroups); console.log("- No atomic simulation or profit measurement");' | tee "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Preserve observation report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: omega-bounded-monitor
+          path: evidence/monitor.json
+          retention-days: 3
+          if-no-files-found: warn
