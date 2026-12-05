@@ -36,6 +36,39 @@ function partialWitness(x,y){
  }
  return direction(x,y)||direction(y,x);
 }
+// Optimistic rate-only relaxation: exact rational arithmetic, no capacity, maker,
+// signature, remaining-quantity, fee, or execution assumptions. Closed walks may repeat edges.
+function rateGraph(rows,requested,budget=1000000){
+ const allowed=new Set(requested),counts=new Map(),edges=new Map();let eligible=0;
+ for(const r of rows){const id=r?.order?.uid;if(uid(id)){const k=id.toLowerCase();counts.set(k,(counts.get(k)||0)+1);}}
+ for(const {order:o} of rows.filter(r=>r&&typeof r==="object")){
+  if(!o||!uid(o.uid)||!allowed.has(o.uid.toLowerCase())||counts.get(o.uid.toLowerCase())!==1)continue;
+  if(!["buy","sell"].includes(o.kind)||o.isLiquidityOrder!==false||o.feeAmount!=="0"||o.sellTokenBalance!=="erc20"||o.buyTokenBalance!=="erc20"||!addr(o.sellToken)||!addr(o.buyToken)||!qty(o.sellAmount)||!qty(o.buyAmount))continue;
+  const from=o.sellToken.toLowerCase(),to=o.buyToken.toLowerCase();
+  if(from===to)continue;
+  eligible++;
+  const n=BigInt(o.sellAmount),d=BigInt(o.buyAmount),key=from+":"+to,old=edges.get(key);
+  if(!old||n*old.d>old.n*d)edges.set(key,{from,to,n,d});
+ }
+ const list=[...edges.values()],tokens=[...new Set(list.flatMap(e=>[e.from,e.to]))].sort();
+ const byFrom=new Map();for(const e of list){if(!byFrom.has(e.from))byFrom.set(e.from,[]);byFrom.get(e.from).push(e);}
+ const found=Array(6).fill(0);let steps=0,truncated=false,completedStarts=0;
+ outer:for(const start of tokens){
+  let cur=new Map([[start,{n:1n,d:1n}]]);
+  for(let len=1;len<=6;len++){
+   const next=new Map();
+   for(const [from,p] of cur)for(const e of byFrom.get(from)||[]){
+    if(steps>=budget){truncated=true;break outer;}steps++;
+    const n=p.n*e.n,d=p.d*e.d,old=next.get(e.to);
+    if(!old||n*old.d>old.n*d)next.set(e.to,{n,d});
+   }
+   const loop=next.get(start);if(loop&&loop.n>loop.d)found[len-1]++;
+   cur=next;if(!cur.size)break;
+  }
+  completedStarts++;
+ }
+ return {status:truncated?"SEARCH_TRUNCATED":"RATE_RELAXATION_COMPLETE",eligibleOrders:eligible,distinctTokens:tokens.length,bestDirectedEdges:edges.size,relaxationSteps:steps,budget,completedStarts,positiveClosedWalkStartsByLength:Object.fromEntries(found.slice(1).map((n,i)=>[i+2,n])),positiveRateWalkObserved:found.some(x=>x>0),economicProfit:null,atomicSimulation:"NOT_PERFORMED"};
+}
 function inspect(rows,requested){
  if(!Array.isArray(rows))throw Error("unexpected batch response");
  const allowed=new Set(requested),seen=new Set(),dupes=new Set(),valid=[],partial=[],reject={};let errors=0;
@@ -79,11 +112,12 @@ async function run([network,path,id]){
  try{
   const a=await request(base+"v2/solver_competition/"+id);
   if(a.auctionId!==id)throw Error("auction mismatch");
-  const sample=pick(a.auction?.orders);
+  const sample=pick(a.auction?.orders,512);
   if(!sample.length)return {network,auctionId:id,status:"EMPTY_HISTORICAL_AUCTION"};
   // Documented read-only lookup: POST /orders/by_uids is a query, not order creation.
-  const rows=await request(base+"v1/orders/by_uids",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(sample)});
-  return {network,auctionId:id,status:"HISTORICAL_SAMPLE",auctionOrderCount:new Set(a.auction.orders.map(x=>x.toLowerCase())).size,...inspect(rows,sample)};
+  const rows=[];
+  for(let i=0;i<sample.length;i+=128){const batch=await request(base+"v1/orders/by_uids",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(sample.slice(i,i+128))});if(!Array.isArray(batch))throw Error("unexpected batch response");rows.push(...batch);}
+  return {network,auctionId:id,status:"HISTORICAL_SAMPLE",auctionOrderCount:new Set(a.auction.orders.map(x=>x.toLowerCase())).size,...inspect(rows,sample),rateGraph:rateGraph(rows,sample)};
  }catch(e){return {network,auctionId:id,status:"UNKNOWN",error:e.message};}
 }
 function selfTest(){
@@ -113,10 +147,20 @@ function selfTest(){
  assert.equal(z.eligibleIncludingPartial,2);
  assert.equal(z.partialReciprocalPairs,1);
  assert.equal(z.partialPositiveWitnessPairs,1);
- console.log(JSON.stringify({passed:20}));
+ const graph=(orders,budget)=>rateGraph(orders.map(order=>({order})),orders.map(o=>o.uid),budget);
+ const tri=[order(1,1,2,100,99),order(2,2,3,100,99),order(3,3,1,100,99)];
+ assert.equal(graph(tri).positiveClosedWalkStartsByLength[3],3);
+ assert.equal(graph(tri).positiveClosedWalkStartsByLength[2],0);
+ assert.equal(graph(tri.map(o=>({...o,buyAmount:"101"}))).positiveRateWalkObserved,false);
+ assert.equal(graph(tri.map(o=>({...o,buyAmount:"100"}))).positiveRateWalkObserved,false);
+ assert.equal(graph([tri[0],{...tri[1],kind:"buy"},tri[2]]).eligibleOrders,3);
+ assert.equal(graph(tri,1).status,"SEARCH_TRUNCATED");
+ assert.equal(graph(tri).economicProfit,null);
+ assert.equal(graph([...tri,tri[0]]).eligibleOrders,2);
+ console.log(JSON.stringify({passed:28}));
 }
 async function main(){
  if(process.argv.includes("--self-test")){selfTest();return;}
- console.log(JSON.stringify({mode:"FIXED_HISTORICAL_ORIGINAL_LIMIT_DIAGNOSTIC",sampledAt:new Date().toISOString(),liveOrders:false,simulationPerformed:false,profitMeasured:false,limitations:["Sample of at most 128 sorted UID-spaced original order records per fixed historical auction, not representative of full order book","Original signed amounts do not reconstruct remaining quantities, balances, validity, fees or executable auction state","Compatible limits and positive residuals are mathematical diagnostics, not solver revenue; no execution eligibility established","Partial witnesses use rounded-up proportional minimum receipts and original caps, at least one actual partial fill, and bounded probes. No uniform clearing-price, remaining amount, fee or settlement verification; a missed witness is not proof of infeasibility."],networks:await Promise.all(cases.map(run))},null,2));
+ console.log(JSON.stringify({mode:"FIXED_HISTORICAL_ORIGINAL_LIMIT_DIAGNOSTIC",sampledAt:new Date().toISOString(),liveOrders:false,simulationPerformed:false,profitMeasured:false,limitations:["Sample of at most 512 sorted UID-spaced original order records per fixed historical auction, not representative of full order book","Original signed amounts do not reconstruct remaining quantities, balances, validity, fees or executable auction state","Compatible limits and positive residuals are mathematical diagnostics, not solver revenue; no execution eligibility established","Partial witnesses use rounded-up proportional minimum receipts and original caps, at least one actual partial fill, and bounded probes. No uniform clearing-price, remaining amount, fee or settlement verification; a missed witness is not proof of infeasibility." ,"Rate graph is an optimistic exact-ratio relaxation over original buy and sell limits, up to six edges. Positive closed walks can repeat edges and do not establish feasible settlements; no positive walk in a completed sample excludes only that relaxed sampled cycle class."],networks:await Promise.all(cases.map(run))},null,2));
 }
 main().catch(e=>{console.error(e.message);process.exitCode=1;});
