@@ -181,7 +181,12 @@ async function historicalRpc(url,method,params){
  if(j.result==null)throw Error("RPC null result");
  return j.result;
 }
-async function auditArbitrumState(selection,block){
+function ageGate(timestamp,now,maxAge=180){
+ if(!Number.isSafeInteger(timestamp)||!Number.isSafeInteger(now)||!Number.isSafeInteger(maxAge)||maxAge<1)throw Error("invalid freshness inputs");
+ const age=now-timestamp;
+ return {ageSeconds:age,status:age< -30?"FUTURE_BLOCK":age>maxAge?"STALE_BLOCK":"RECENT_BLOCK"};
+}
+async function auditArbitrumState(selection,block,recentOnly=false){
  if(!selection.top)return {status:"NO_WITNESS"};
  if(!Number.isSafeInteger(block)||block<1)return {status:"UNKNOWN",reason:"missing block"};
  const tag="0x"+block.toString(16),errors=[];
@@ -193,6 +198,8 @@ async function auditArbitrumState(selection,block){
    stage="historical_block";const b=await rpc("eth_getBlockByNumber",[tag,false]);
    if(typeof b.hash!=="string"||!/^0x[0-9a-f]{64}$/i.test(b.hash)||BigInt(b.number)!==BigInt(block)||!/^0x[0-9a-f]+$/i.test(b.timestamp))throw Error("bad historical block");
    const timestamp=Number(BigInt(b.timestamp));if(!Number.isSafeInteger(timestamp))throw Error("bad timestamp");
+   const freshness=ageGate(timestamp,Math.floor(Date.now()/1000));
+   if(recentOnly&&freshness.status!=="RECENT_BLOCK")return {status:"RECENT_STATE_NOT_ATTEMPTED",block,source:url,freshness,atomicSimulation:"NOT_PERFORMED",profit:null};
    stage="historical_vault_relayer";const relayer=rpcAddress(await call(settlement,"0x9b552cc2"));stage="historical_balances_allowances_and_fills";
    const legs=await Promise.all(selection.top.witness.legs.map(async({order:o,fill})=>{
     const ownerWord=o.owner.slice(2).padStart(64,"0"),spenderWord=relayer.slice(2).padStart(64,"0");
@@ -200,23 +207,24 @@ async function auditArbitrumState(selection,block){
     return stateVerdict(o,fill,rpcWord(balance),rpcWord(allowance),rpcWord(filled),timestamp);
    }));
    stage="block_consistency";const after=await rpc("eth_getBlockByNumber",[tag,false]);if(after.hash!==b.hash)throw Error("block changed");
-   return {status:legs.some(l=>l.status==="STATE_CONDITION_NOT_MET")?"STATE_CONDITION_NOT_MET":"READ_ONLY_STATE_CONDITIONS_MET",block,blockHash:b.hash,source:url,legs,blockState:"END_OF_AUCTION_START_BLOCK_NOT_EXACT_AUCTION_STATE",signatureVerified:false,atomicSimulation:"NOT_PERFORMED",profit:null};
+   return {status:legs.some(l=>l.status==="STATE_CONDITION_NOT_MET")?"STATE_CONDITION_NOT_MET":"READ_ONLY_STATE_CONDITIONS_MET",block,blockHash:b.hash,source:url,freshness,legs,blockState:"END_OF_AUCTION_START_BLOCK_NOT_EXACT_AUCTION_STATE",signatureVerified:false,atomicSimulation:"NOT_PERFORMED",profit:null};
   }catch(e){errors.push({source:url,stage,reason:e.message});}
  }
  return {status:"UNKNOWN",errors,atomicSimulation:"NOT_PERFORMED",profit:null};
 }
-async function run([network,path,id]){
+async function run([network,path,id],recentOnly=false){
  const base="https://api.cow.fi/"+path+"/api/";
  try{
   const a=await request(base+"v2/solver_competition/"+id);
-  if(a.auctionId!==id)throw Error("auction mismatch");
+  if(!Number.isSafeInteger(a.auctionId)||a.auctionId<0||(id!=="latest"&&a.auctionId!==id))throw Error("auction mismatch");
+  const auctionId=a.auctionId;
   const sample=pick(a.auction?.orders,512);
-  if(!sample.length)return {network,auctionId:id,status:"EMPTY_HISTORICAL_AUCTION"};
+  if(!sample.length)return {network,auctionId,status:"EMPTY_HISTORICAL_AUCTION"};
   // Documented read-only lookup: POST /orders/by_uids is a query, not order creation.
   const rows=[];
   for(let i=0;i<sample.length;i+=128){const batch=await request(base+"v1/orders/by_uids",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(sample.slice(i,i+128))});if(!Array.isArray(batch))throw Error("unexpected batch response");rows.push(...batch);}
   const selection={};const report=inspect(rows,sample,a.auction?.prices,selection);
-  return {network,auctionId:id,status:"HISTORICAL_SAMPLE",auctionOrderCount:new Set(a.auction.orders.map(x=>x.toLowerCase())).size,...report,topWitnessHistory:await auditTop(base,selection,a.auctionStartBlock),historicalState:network==="Arbitrum"?await auditArbitrumState(selection,a.auctionStartBlock):{status:"NOT_REQUESTED"},rateGraph:rateGraph(rows,sample)};
+  return {network,auctionId,status:"HISTORICAL_SAMPLE",auctionOrderCount:new Set(a.auction.orders.map(x=>x.toLowerCase())).size,...report,historicalState:network==="Arbitrum"?await auditArbitrumState(selection,a.auctionStartBlock,recentOnly):{status:"NOT_REQUESTED"},topWitnessHistory:await auditTop(base,selection,a.auctionStartBlock),rateGraph:rateGraph(rows,sample)};
  }catch(e){return {network,auctionId:id,status:"UNKNOWN",error:e.message};}
 }
 function selfTest(){
@@ -289,10 +297,19 @@ function selfTest(){
  assert.deepEqual(stateVerdict(stateOrder,50n,49n,49n,51n,101).insufficient,["expired","balance","allowance","filled_amount"]);
  assert.equal(stateVerdict(stateOrder,50n,100n,100n,101n,100).status,"STATE_CONDITION_NOT_MET");
  assert.throws(()=>filledCalldata("bad"));
- console.log(JSON.stringify({passed:55,sharedPriceGridCases:checked}));
+ assert.equal(ageGate(1000,1180).status,"RECENT_BLOCK");
+ assert.equal(ageGate(1000,1181).status,"STALE_BLOCK");
+ assert.equal(ageGate(1031,1000).status,"FUTURE_BLOCK");
+ assert.throws(()=>ageGate(NaN,1000));
+ console.log(JSON.stringify({passed:59,sharedPriceGridCases:checked}));
 }
 async function main(){
  if(process.argv.includes("--self-test")){selfTest();return;}
+ if(process.argv.includes("--recent-arbitrum")){
+  const report=await run(["Arbitrum","arbitrum_one","latest"],true);
+  console.log(JSON.stringify({mode:"RECENT_PUBLISHED_AUCTION_DIAGNOSTIC",sampledAt:new Date().toISOString(),maxBlockAgeSeconds:180,liveOrders:false,profitMeasured:false,executionVerified:false,report},null,2));
+  return;
+ }
  console.log(JSON.stringify({mode:"FIXED_HISTORICAL_ORIGINAL_LIMIT_DIAGNOSTIC",sampledAt:new Date().toISOString(),liveOrders:false,simulationPerformed:false,profitMeasured:false,limitations:["Arbitrum historical state check uses public RPC, end-of-block state, balance, allowance to vaultRelayer and settlement filledAmount only; exact auction state, signatures, hooks, dynamic fees, and settlement are not established.","Top witness only: public indexed trade history, complete page under 1000 and matching current aggregate required. Auction-start-block capacity is an interval because same-block ordering is unknown. This is not proof of available funds or settlement eligibility.","Reference residuals are hypothetical values using the historical auction price marks, not receipts; values are not summed across overlapping pairs. A common reciprocal zero-fee sell benchmark is not the current directional fee-aware CoW protocol.","Sample of at most 512 sorted UID-spaced original order records per fixed historical auction, not representative of full order book","Original signed amounts do not reconstruct remaining quantities, balances, validity, fees or executable auction state","Compatible limits and positive residuals are mathematical diagnostics, not solver revenue; no execution eligibility established","Partial witnesses use rounded-up proportional minimum receipts and original caps, at least one actual partial fill, and bounded probes. No uniform clearing-price, remaining amount, fee or settlement verification; a missed witness is not proof of infeasibility." ,"Rate graph is an optimistic exact-ratio relaxation over original buy and sell limits, up to six edges. Positive closed walks can repeat edges and do not establish feasible settlements; no positive walk in a completed sample excludes only that relaxed sampled cycle class."],networks:await Promise.all(cases.map(run))},null,2));
 }
 main().catch(e=>{console.error(e.message);process.exitCode=1;});
