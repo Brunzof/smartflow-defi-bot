@@ -21,7 +21,7 @@ function orderWindow(row,now){
    // Exclude the exclusive interval entirely, including the boundary second.
    const publicFrom=c.decayStartTime+1;
    if(publicFrom>deadline)return {reason:"empty_public_window"};
-   return {deadline,publicFrom,reactor};
+   return {deadline,publicFrom,reactor,nonce:BigInt('0x'+word(info+64)).toString()};
  }catch{return {reason:"invalid_encoded_header"};}
 }
 function commonWindow(group,scenario,now){
@@ -52,7 +52,7 @@ function normalize(row, scenario, reject=()=>{}) {
     const token=addr(i.token); if(!token) return no("unsupported_input_token");
     const changes=new Map([[token,pick(i,true)]]);
     for(const o of outputs){const t=addr(o.token);if(!t || !addr(o.recipient)) return no("unsupported_output_or_recipient");changes.set(t,(changes.get(t)||0n)-pick(o,false));}
-    return {id:row.orderHash.toLowerCase(),maker:addr(row.swapper),end:c.decayEndTime,changes};
+    return {id:row.orderHash.toLowerCase(),maker:addr(row.swapper),end:c.decayEndTime,changes,inputToken:token,maxInput:(amount(i.startAmount)>amount(i.endAmount)?amount(i.startAmount):amount(i.endAmount)).toString()};
   } catch {return no("invalid_amount_or_override");}
 }
 function scan(rows,scenario,now=null) {
@@ -124,7 +124,60 @@ function selfTest(){
  eq(scan([live(a),live(b),live(c)],"decay_end",150).candidates[0].window.start,200);
  eq(scan([live(a,200),live(b),live({...c,cosignerData:{decayStartTime:201,decayEndTime:220}})],"decay_end",150).candidateCount,0);
  eq(scan([a,b,c],"conservative",150).accepted,0);
+ const state={maxInput:"100",window:{nonce:"257"}};
+ eq(assessState(state,100n,100n,0n).status,"PARTIAL_STATE_CHECK_ONLY");
+ eq(assessState(state,100n,100n,2n).reasons[0],"nonce_consumed_or_cancelled");
+ eq(assessState(state,99n,100n,0n).reasons[0],"balance_below_max_input");
+ eq(assessState(state,100n,99n,0n).reasons[0],"allowance_below_max_input");
+ eq(assessState(state,99n,99n,2n).reasons.length,3);
+ eq(assessState(state,100n,100n,1n).reasons.length,0);
+ eq(uintResult("0x"+"0".repeat(63)+"a").toString(),"10");
+ eq(orderWindow(live(a),150).nonce,"1");
  return {passed:count};
+}
+const RPC="https://ethereum-rpc.publicnode.com";
+const PERMIT2="0x000000000022d473030f116ddee9f6b43ac78ba3";
+const uintWord=n=>BigInt(n).toString(16).padStart(64,"0");
+const addrWord=a=>{if(!/^0x[0-9a-f]{40}$/.test(a))throw Error("address");return a.slice(2).padStart(64,"0");};
+function uintResult(v){if(typeof v!=="string"||!/^0x[0-9a-f]{64}$/i.test(v))throw Error("invalid uint256 response");return BigInt(v);}
+function assessState(order,balance,allowance,bitmap){
+ const required=BigInt(order.maxInput), nonce=BigInt(order.window.nonce);
+ const reasons=[];
+ if((bitmap&(1n<<(nonce&255n)))!==0n)reasons.push("nonce_consumed_or_cancelled");
+ if(balance<required)reasons.push("balance_below_max_input");
+ if(allowance<required)reasons.push("allowance_below_max_input");
+ return {status:reasons.length?"STATE_CONDITION_NOT_MET":"PARTIAL_STATE_CHECK_ONLY",reasons,requiredMaxRaw:required.toString()};
+}
+async function rpc(method,params){
+ if(!["eth_chainId","eth_getBlockByNumber","eth_call"].includes(method))throw Error("read-only RPC methods only");
+ const r=await fetch(RPC,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params}),redirect:"error",signal:AbortSignal.timeout(10000)});
+ if(!r.ok)throw Error("RPC HTTP "+r.status);
+ const j=await r.json();if(j.id!==1||j.error||j.result===undefined||j.result===null)throw Error("RPC response error");return j.result;
+}
+async function preflight(rows,now){
+ const result={mode:"READ_ONLY_PARTIAL_STATE",block:null,checked:0,eligible:0,limit:8,orders:{},signatureVerified:false,atomicSimulation:"NOT_PERFORMED"};
+ const list=[],seen=new Set(),counts=new Map();
+ for(const r of rows){const id=String(r?.orderHash).toLowerCase();counts.set(id,(counts.get(id)||0)+1);}
+ for(const r of rows){const o=normalize(r,"conservative");if(!o||seen.has(o.id)||counts.get(o.id)!==1)continue;const w=orderWindow(r,now);if(w.reason)continue;seen.add(o.id);list.push({...o,window:w});}
+ result.eligible=list.length;
+ try{
+  if(await rpc("eth_chainId",[])!=="0x1")throw Error("wrong chain");
+  const block=await rpc("eth_getBlockByNumber",["latest",false]);
+  if(!/^0x[0-9a-f]+$/i.test(block.number)||!/^0x[0-9a-f]{64}$/i.test(block.hash)||!/^0x[0-9a-f]+$/i.test(block.timestamp)||Math.abs(now-Number(BigInt(block.timestamp)))>120)throw Error("stale or invalid block");
+  result.block={number:block.number,hash:block.hash,timestamp:block.timestamp};
+  for(let i=0;i<Math.min(list.length,8);i+=4){
+   await Promise.all(list.slice(i,Math.min(i+4,8)).map(async o=>{
+    const call=async(to,data)=>uintResult(await rpc("eth_call",[{to,data},block.number]));
+    try{
+     const [balance,allowance,bitmap]=await Promise.all([call(o.inputToken,"0x70a08231"+addrWord(o.maker)),call(o.inputToken,"0xdd62ed3e"+addrWord(o.maker)+addrWord(PERMIT2)),call(PERMIT2,"0x4fe02b44"+addrWord(o.maker)+uintWord(BigInt(o.window.nonce)>>8n))]);
+     result.orders[o.id]=assessState(o,balance,allowance,bitmap);result.checked++;
+    }catch{result.orders[o.id]={status:"UNKNOWN_RPC_OR_TOKEN",reasons:["read_failed"]};}
+   }));
+  }
+  const verify=await rpc("eth_getBlockByNumber",[block.number,false]);if(verify.hash!==block.hash)throw Error("block changed");
+  result.sourceStatus="OK";
+ }catch(e){result.sourceStatus="UNKNOWN";result.error=e.message;result.orders={};result.checked=0;}
+ return result;
 }
 const URL="https://api.uniswap.org/v2/orders?orderStatus=open&chainId=1&orderType=Dutch_V2&limit=50";
 async function main(){
@@ -133,7 +186,12 @@ async function main(){
  if(!response.ok)throw Error("HTTP "+response.status);
  const data=await response.json();if(!Array.isArray(data.orders))throw Error("Unexpected API schema");
  const now=Math.floor(Date.now()/1000);
- console.log(JSON.stringify({mode:"PAPER_RESEARCH_ONLY",source:URL,retrievedAt:new Date().toISOString(),feeEstimate:null,atomicSimulation:"NOT_PERFORMED",scans:[scan(data.orders,"conservative",now),scan(data.orders,"decay_end",now)]},null,2));
+ const scans=[scan(data.orders,"conservative",now),scan(data.orders,"decay_end",now)];
+ const chainState=await preflight(data.orders,now);
+ for(const scan of scans)for(const candidate of scan.candidates){
+  candidate.stateChecks=candidate.orders.map(id=>({id,status:chainState.orders[id]?.status||"UNKNOWN_NOT_CHECKED"}));
+ }
+ console.log(JSON.stringify({mode:"PAPER_RESEARCH_ONLY",source:URL,retrievedAt:new Date().toISOString(),feeEstimate:null,atomicSimulation:"NOT_PERFORMED",chainState,scans},null,2));
 }
 if(require.main===module)main().catch(e=>{console.error("SCAN_FAILED:",e.message);process.exitCode=1;});
 module.exports={normalize,scan,selfTest,orderWindow,commonWindow};
