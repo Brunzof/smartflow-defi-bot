@@ -1,0 +1,38 @@
+name: Omega recent published Arbitrum auction
+on:
+  push:
+    branches: [smartflow-omega-rapid-mvp]
+    paths: ['.github/workflows/omega-recent-arbitrum.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: omega-recent-arbitrum
+  cancel-in-progress: true
+jobs:
+  observe:
+    if: github.repository == 'Brunzof/smartflow-defi-bot' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Fetch exact isolated read-only source
+        run: |
+          git init -q
+          git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir -p omega evidence
+          git show FETCH_HEAD:omega/cow-historical-limits.cjs > omega/cow-historical-limits.cjs
+      - name: Test research arithmetic and freshness gate
+        run: node omega/cow-historical-limits.cjs --self-test
+      - name: Observe latest public competition without submitting orders
+        run: |
+          node omega/cow-historical-limits.cjs --recent-arbitrum > evidence/recent-arbitrum.json
+          node -e 'const r=require("./evidence/recent-arbitrum.json");console.log(JSON.stringify(r));console.log("## Recent published auction (historical research only)");console.log("- Auction: "+r.report.auctionId);console.log("- Historical state: "+(r.report.historicalState?.status??"UNKNOWN"));console.log("- Settlement and profit not verified");' | tee "$GITHUB_STEP_SUMMARY"
+      - name: Preserve aggregate evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: omega-recent-arbitrum
+          path: evidence/recent-arbitrum.json
+          if-no-files-found: warn
+          retention-days: 3
