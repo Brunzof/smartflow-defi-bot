@@ -20,7 +20,7 @@ jobs:
           git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           mkdir -p omega evidence
-          for file in scanner valuation dashboard census cow-census; do git show "FETCH_HEAD:omega/$file.cjs" > "omega/$file.cjs"; done
+          for file in scanner valuation dashboard census cow-census economics; do git show "FETCH_HEAD:omega/$file.cjs" > "omega/$file.cjs"; done
       - name: Verify standalone modules
         run: |
           node --version
@@ -29,6 +29,7 @@ jobs:
           node omega/dashboard.cjs --self-test
           node omega/census.cjs --self-test
           node omega/cow-census.cjs --self-test
+          node omega/economics.cjs --self-test
       - name: Collect three bounded live snapshots
         run: |
           for i in 1 2 3; do
@@ -48,6 +49,11 @@ jobs:
           node omega/cow-census.cjs > evidence/cow-census.json
           node -e 'const r=require("./evidence/cow-census.json");for(const n of r.networks)console.log(JSON.stringify(n));'
           node -e 'const r=require("./evidence/cow-census.json");console.log("## Historical CoW competitions (not live orders or profit)");for(const n of r.networks)console.log("- "+n.network+": "+n.status+", auction orders "+(n.uniqueAuctionOrders??"unknown")+", known solvers "+(n.uniqueKnownSolvers??"unknown"));' >> "$GITHUB_STEP_SUMMARY"
+      - name: Economic evidence gate
+        run: |
+          node omega/economics.cjs evidence/census.json evidence/cow-census.json evidence/report-*.json > evidence/economics.json
+          node -e 'const r=require("./evidence/economics.json"); console.log(JSON.stringify({decision:r.decision,priority:r.researchPriority,samples:r.samples,observations:r.orderObservations,candidates:r.distinctDisplayedCandidateGroups,historicalOrders:r.historicalOrderCountAcrossAuctions,expectedDailyProfit:r.expectedDailyProfit}));'
+          node -e 'const r=require("./evidence/economics.json"); console.log("## Economic evidence gate"); console.log("- "+r.decision); for(const b of r.blockers) console.log("- "+b);' >> "$GITHUB_STEP_SUMMARY"
       - name: Build offline Arabic dashboard
         if: always()
         run: |
@@ -66,5 +72,6 @@ jobs:
             evidence/index.html
             evidence/census.json
             evidence/cow-census.json
+            evidence/economics.json
           if-no-files-found: warn
           retention-days: 3
