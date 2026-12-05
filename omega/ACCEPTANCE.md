@@ -28,3 +28,16 @@ Research prototype demonstrated; live-profit system NOT accepted. NO_GO_FOR_LIVE
 5. If empirical evidence shows no viable opportunities, conclude no-go rather than indefinitely expanding code.
 
 Evidence links: https://github.com/Brunzof/smartflow-defi-bot/actions/runs/47477510937 ; https://github.com/Brunzof/smartflow-defi-bot/actions/runs/47477161174 ; https://github.com/Brunzof/smartflow-defi-bot/actions/runs/47477779003
+
+
+## Updated economic acceptance — 2026-12-05 (stage 29)
+Verified evidence, not a production trading authorization:
+- 210 reported primary assertions/tests across the isolated research modules and EVM lab; 256 synthetic fuzz cases and 9,216 shared reciprocal zero-fee mathematical grid cases. Counts are not proof of production readiness.
+- UniswapX: 60/60 observations, 38 distinct order hashes, no candidate in the ten-minute campaign (run 47478383044).
+- Fixed CoW sample: 1,781 order records on four chains; 33 positive partial-limit witnesses, no executable settlement established (run 47530488882). Largest reference residual 0.332954224694486139 ETH on Arbitrum, not solver revenue (run 47530669724).
+- Historical capacity: public trade histories did not disprove three top witnesses, but historical Arbitrum RPC state was unavailable (runs 47530866932, 47531442489).
+- Recent published Arbitrum auctions: one top witness rejected due to balance (47531665661); all three shortlisted witnesses rejected (47531993985); both witnesses in latest sample rejected, capacity-adjusted witnesses zero, block age 15 seconds, 74 module assertions and 9,216 grid cases passed (47532123085).
+- No confirmed executable real-world opportunity, no measured net profit, no real funds used. Indexed trade history returned HTTP 429 in recent samples. Published competitions are retrospective and cannot be treated as a live authorized auction feed.
+- CoW settlement requires a whitelisted solver; rewards are competition-dependent, not the entire user surplus. Official rules: https://docs.cow.fi/cow-protocol/reference/core/auctions/competition-rules ; https://docs.cow.fi/cow-protocol/concepts/introduction/solvers ; https://docs.cow.fi/cow-protocol/tutorials/solvers/optimal-bidding . Authorized access, bonding/sponsorship, eligibility and real operating costs remain unverified for this project.
+
+**Decision: NO_GO_FOR_LIVE_CAPITAL. No evidence-based date for real profitability.** Stop counting additional synthetic tests as economic progress. Do not deploy live or fund a wallet. Resume production-readiness work only after legitimate access and a finite paper-only evidence campaign establish executable candidates, fee-aware settlement simulation and credible net returns under competition. A proposed research gate (not a guarantee): at least seven calendar days of observations and at least 20 independent positive, fee-aware simulated settlements, with documented coverage, deduplication and failed attempts; extend or reject based on uncertainty, not a calendar deadline. A continuous observation service is not active and its free resource limits must be verified before any schedule is enabled. No paid services, no main-branch changes, no submissions or real trades.
