@@ -18,6 +18,7 @@ CHAINS={'base':(8453,'https://base-rpc.publicnode.com'),
         'arbitrum':(42161,'https://arbitrum-one-rpc.publicnode.com')}
 SELECTORS={'strategy':'0xa8c62e76','paused':'0x5c975abb','callReward':'0x97fd323d','lastHarvest':'0xf1a392da'}
 class BeefyRPC(RPC):
+    confirmations=64
     def __init__(self,chain,vault,strategy):
         self.url=CHAINS[chain][1]
         self.vault=address(vault);self.strategy=address(strategy)
@@ -85,7 +86,7 @@ def probe(item,rpc=None):
     chain=item['chain'];vault=address(item['vault']);strategy=address(item['strategy'])
     rpc=rpc or BeefyRPC(chain,vault,strategy)
     if quantity(rpc.call('eth_chainId',[]))!=CHAINS[chain][0]:raise ReadError('chain mismatch')
-    block=max(0,quantity(rpc.call('eth_blockNumber',[]))-12);tag=hex(block)
+    block=max(0,quantity(rpc.call('eth_blockNumber',[]))-getattr(rpc,'confirmations',12));tag=hex(block)
     header=rpc.call('eth_getBlockByNumber',[tag,False])
     if not isinstance(header,dict) or quantity(header.get('number'))!=block:raise ReadError('block mismatch')
     digest=hash32(header.get('hash'));now=quantity(header.get('timestamp'));utc(now)
@@ -104,7 +105,7 @@ def probe(item,rpc=None):
         if last>now:raise ReadError('future harvest')
     again=rpc.call('eth_getBlockByNumber',[tag,False])
     if not isinstance(again,dict) or quantity(again.get('number'))!=block or hash32(again.get('hash'))!=digest:raise ReadError('snapshot changed')
-    return {**item,'block':block,'block_time_utc':utc(now),
+    return {**item,'block':block,'block_hash':digest,'block_time_utc':utc(now),
             'status':'PAUSED' if paused else ('POSITIVE_RAW_QUOTE_UNPROVEN' if reward else 'ZERO_RAW_QUOTE'),
             'call_reward_raw':None if reward is None else str(reward),
             'last_harvest_utc':None if last is None or last==0 else utc(last),

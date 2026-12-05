@@ -26,7 +26,7 @@ jobs:
           git --git-dir="$RUNNER_TEMP/smartflow.git" -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
           test "$(git --git-dir="$RUNNER_TEMP/smartflow.git" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           mkdir -p smartflow_monitor
-          for file in monitor.py test_monitor.py health.py test_health.py beefy.py test_beefy.py; do
+          for file in monitor.py test_monitor.py health.py test_health.py beefy.py test_beefy.py economics.py test_economics.py; do
             git --git-dir="$RUNNER_TEMP/smartflow.git" show "$GITHUB_SHA:smartflow_monitor/$file" > "smartflow_monitor/$file"
           done
       - name: Unit tests (no external packages)
@@ -54,4 +54,11 @@ jobs:
           PY
       - name: Beefy independent read-only discovery
         if: ${{ !cancelled() && steps.unit.outcome == 'success' }}
-        run: python3 smartflow_monitor/beefy.py
+        id: beefy
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 smartflow_monitor/beefy.py | tee "$RUNNER_TEMP/beefy.json"
+      - name: Evaluate positive quotes without broadcasting
+        if: ${{ !cancelled() && steps.unit.outcome == 'success' && (steps.beefy.outcome == 'success' || steps.beefy.outcome == 'failure') }}
+        run: python3 smartflow_monitor/economics.py "$RUNNER_TEMP/beefy.json"
