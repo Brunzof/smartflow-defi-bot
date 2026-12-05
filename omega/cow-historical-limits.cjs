@@ -91,6 +91,16 @@ function valueSummary(values,missing){
  const sorted=values.slice().sort((a,b)=>a<b?-1:a>b?1:0);
  return {pricedWitnessPairs:sorted.length,unpricedWitnessPairs:missing,maximumReferenceResidualNativeAtoms:sorted.length?sorted.at(-1).toString():null,medianLowerReferenceResidualNativeAtoms:sorted.length?sorted[Math.floor((sorted.length-1)/2)].toString():null,zeroRoundedNativeAtomValues:sorted.filter(x=>x===0n).length,sharedReciprocalZeroFeeSellBenchmark:"NO_POSITIVE_NONNEGATIVE_RESIDUAL",directionalPriceAndFeeCompliance:"NOT_VERIFIED",solverRevenue:null,netProfit:null};
 }
+function retainWitness(selection,value,witness){
+ if(!selection)return;
+ const key=witness.legs.map(l=>l.order.id).sort().join(":");
+ const list=selection.shortlist??(selection.shortlist=[]);
+ if(list.some(x=>x.key===key))return;
+ list.push({key,value,witness});
+ list.sort((a,b)=>a.value>b.value?-1:a.value<b.value?1:a.key.localeCompare(b.key));
+ if(list.length>5)list.length=5;
+ selection.top=list[0];
+}
 function inspect(rows,requested,prices={},privateSelection=null){
  if(!Array.isArray(rows))throw Error("unexpected batch response");
  const allowed=new Set(requested),seen=new Set(),dupes=new Set(),valid=[],partial=[],reject={};let errors=0;
@@ -121,7 +131,7 @@ function inspect(rows,requested,prices={},privateSelection=null){
  for(let i=0;i<partial.length;i++)for(let j=i+1;j<partial.length;j++){
   const x=partial[i],y=partial[j];if(x.a!==y.b||x.b!==y.a||x.owner===y.owner||(!x.partial&&!y.partial))continue;
   partialReciprocalPairs++;if(x.s*y.s>=x.bq*y.bq)partialLimitCompatiblePairs++;
-  const w=partialWitness(x,y);if(w){partialPositiveWitnessPairs++;const v=referenceValue(w,prices);if(v===null)unpriced++;else {values.push(v);if(privateSelection&&(!privateSelection.top||v>privateSelection.top.value))privateSelection.top={value:v,witness:w};}}
+  const w=partialWitness(x,y);if(w){partialPositiveWitnessPairs++;const v=referenceValue(w,prices);if(v===null)unpriced++;else {values.push(v);retainWitness(privateSelection,v,w);}}
  }
  return {referenceResidual:valueSummary(values,unpriced),eligibleIncludingPartial:partial.length,partialReciprocalPairs,partialLimitCompatiblePairs,partialPositiveWitnessPairs,requested:requested.length,returned:rows.length,matchedUnique:seen.size,missing:requested.length-seen.size,reportedErrors:errors,eligibleOriginalOrders:valid.length,rejected:reject,reciprocalPairs:reciprocal,limitCompatiblePairs:limitCompatible,fullAmountNonnegativePairs:fullAmountNonnegative,positiveOriginalAmountResidualPairs:positiveResidual};
 }
@@ -201,13 +211,32 @@ async function auditArbitrumState(selection,block,recentOnly=false){
    const freshness=ageGate(timestamp,Math.floor(Date.now()/1000));
    if(recentOnly&&freshness.status!=="RECENT_BLOCK")return {status:"RECENT_STATE_NOT_ATTEMPTED",block,source:url,freshness,atomicSimulation:"NOT_PERFORMED",profit:null};
    stage="historical_vault_relayer";const relayer=rpcAddress(await call(settlement,"0x9b552cc2"));stage="historical_balances_allowances_and_fills";
-   const legs=await Promise.all(selection.top.witness.legs.map(async({order:o,fill})=>{
-    const ownerWord=o.owner.slice(2).padStart(64,"0"),spenderWord=relayer.slice(2).padStart(64,"0");
-    const [balance,allowance,filled]=await Promise.all([call(o.a,"0x70a08231"+ownerWord),call(o.a,"0xdd62ed3e"+ownerWord+spenderWord),call(settlement,filledCalldata(o.id))]);
-    return stateVerdict(o,fill,rpcWord(balance),rpcWord(allowance),rpcWord(filled),timestamp);
-   }));
+   const candidates=recentOnly?selection.shortlist.slice(0,5):[selection.top];
+   const cache=new Map();
+   const cached=(to,data)=>{
+    const key=to+":"+data;
+    if(!cache.has(key))cache.set(key,call(to,data).then(rpcWord));
+    return cache.get(key);
+   };
+   const results=[];
+   for(const [i,c] of candidates.entries()){
+    if(recentOnly&&ageGate(timestamp,Math.floor(Date.now()/1000)).status!=="RECENT_BLOCK"){
+     results.push({rank:i+1,status:"NOT_CHECKED_STALE_BLOCK"});continue;
+    }
+    const referenceResidualNativeAtoms=c.value.toString();
+    try{
+     const legs=await Promise.all(c.witness.legs.map(async({order:o,fill})=>{
+      const ownerWord=o.owner.slice(2).padStart(64,"0"),spenderWord=relayer.slice(2).padStart(64,"0");
+      const [balance,allowance,filled]=await Promise.all([cached(o.a,"0x70a08231"+ownerWord),cached(o.a,"0xdd62ed3e"+ownerWord+spenderWord),cached(settlement,filledCalldata(o.id))]);
+      return stateVerdict(o,fill,balance,allowance,filled,timestamp);
+     }));
+     results.push({rank:i+1,referenceResidualNativeAtoms,status:legs.some(l=>l.status==="STATE_CONDITION_NOT_MET")?"STATE_CONDITION_NOT_MET":"READ_ONLY_STATE_CONDITIONS_MET",legs});
+    }catch(e){results.push({rank:i+1,referenceResidualNativeAtoms,status:"UNKNOWN",reason:e.message});}
+   }
+   if(results.every(r=>r.status==="UNKNOWN"))throw Error(results[0].reason);
    stage="block_consistency";const after=await rpc("eth_getBlockByNumber",[tag,false]);if(after.hash!==b.hash)throw Error("block changed");
-   return {status:legs.some(l=>l.status==="STATE_CONDITION_NOT_MET")?"STATE_CONDITION_NOT_MET":"READ_ONLY_STATE_CONDITIONS_MET",block,blockHash:b.hash,source:url,freshness,legs,blockState:"END_OF_AUCTION_START_BLOCK_NOT_EXACT_AUCTION_STATE",signatureVerified:false,atomicSimulation:"NOT_PERFORMED",profit:null};
+   const counts={passed:results.filter(r=>r.status==="READ_ONLY_STATE_CONDITIONS_MET").length,rejected:results.filter(r=>r.status==="STATE_CONDITION_NOT_MET").length,unknown:results.filter(r=>!["READ_ONLY_STATE_CONDITIONS_MET","STATE_CONDITION_NOT_MET"].includes(r.status)).length};
+   return {status:results[0].status,block,blockHash:b.hash,source:url,freshness,legs:results[0].legs??[],shortlist:{limit:5,selected:candidates.length,...counts,uniqueStateCalls:cache.size,results,independentPairsOnly:true},blockState:"END_OF_AUCTION_START_BLOCK_NOT_EXACT_AUCTION_STATE",signatureVerified:false,atomicSimulation:"NOT_PERFORMED",profit:null};
   }catch(e){errors.push({source:url,stage,reason:e.message});}
  }
  return {status:"UNKNOWN",errors,atomicSimulation:"NOT_PERFORMED",profit:null};
@@ -301,7 +330,17 @@ function selfTest(){
  assert.equal(ageGate(1000,1181).status,"STALE_BLOCK");
  assert.equal(ageGate(1031,1000).status,"FUTURE_BLOCK");
  assert.throws(()=>ageGate(NaN,1000));
- console.log(JSON.stringify({passed:59,sharedPriceGridCases:checked}));
+ const ranked={};
+ const witnessFor=i=>({legs:[{order:{id:id(i+1)}},{order:{id:id(i+100)}}]});
+ for(let i=0;i<8;i++)retainWitness(ranked,BigInt(i),witnessFor(i));
+ assert.equal(ranked.shortlist.length,5);
+ assert.equal(ranked.top.value,7n);
+ assert.equal(ranked.shortlist.at(-1).value,3n);
+ retainWitness(ranked,999n,witnessFor(7));
+ assert.equal(ranked.top.value,7n);
+ assert.equal(new Set(ranked.shortlist.map(x=>x.key)).size,5);
+ assert.equal(JSON.stringify(ranked.shortlist.map(x=>x.value.toString())),'["7","6","5","4","3"]');
+ console.log(JSON.stringify({passed:65,sharedPriceGridCases:checked}));
 }
 async function main(){
  if(process.argv.includes("--self-test")){selfTest();return;}
