@@ -13,7 +13,7 @@ jobs:
   observe:
     if: github.repository == 'Brunzof/smartflow-defi-bot' && github.event.repository.private == false
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 8
     steps:
       - name: Fetch exact isolated read-only source
         run: |
@@ -24,15 +24,39 @@ jobs:
           git show FETCH_HEAD:omega/cow-historical-limits.cjs > omega/cow-historical-limits.cjs
       - name: Test research arithmetic and freshness gate
         run: node omega/cow-historical-limits.cjs --self-test
-      - name: Observe latest public competition without submitting orders
+      - name: Bounded three-auction evidence campaign
         run: |
-          node omega/cow-historical-limits.cjs --recent-arbitrum > evidence/recent-arbitrum.json
-          node -e 'const r=require("./evidence/recent-arbitrum.json");console.log(JSON.stringify(r));console.log("## Recent published auction (historical research only)");console.log("- Auction: "+r.report.auctionId);console.log("- Historical state: "+(r.report.historicalState?.status??"UNKNOWN"));console.log("- Shortlist checked: "+(r.report.historicalState?.shortlist?.selected??"unknown"));console.log("- Partial state checks passed: "+(r.report.historicalState?.shortlist?.passed??"unknown"));console.log("- Rejected: "+(r.report.historicalState?.shortlist?.rejected??"unknown"));console.log("- Unknown: "+(r.report.historicalState?.shortlist?.unknown??"unknown"));console.log("- Settlement and profit not verified");' | tee "$GITHUB_STEP_SUMMARY"
+          for i in 1 2 3; do
+            if ! timeout 80 node omega/cow-historical-limits.cjs --recent-arbitrum > "evidence/sample-$i.json"; then
+              printf '{"report":{"status":"UNKNOWN","error":"sample process failed or timed out"}}\n' > "evidence/sample-$i.json"
+            fi
+            if [ "$i" != 3 ]; then sleep 60; fi
+          done
+          node <<'JS' | tee "$GITHUB_STEP_SUMMARY"
+          const fs=require("node:fs");
+          const reports=[1,2,3].map(i=>JSON.parse(fs.readFileSync("evidence/sample-"+i+".json","utf8")).report);
+          const distinct=new Map();
+          let duplicates=0,unknownSamples=0;
+          for(const r of reports){
+            if(!Number.isSafeInteger(r?.auctionId)||r.status!=="HISTORICAL_SAMPLE"){unknownSamples++;continue;}
+            if(distinct.has(r.auctionId)){duplicates++;continue;}
+            distinct.set(r.auctionId,r);
+          }
+          let selected=0,rejected=0,passed=0,unknown=0,capacityWitnesses=0,unavailableStates=0;
+          for(const r of distinct.values()){
+            const q=r.historicalState?.shortlist;
+            if(!q){if(r.historicalState?.status!=="NO_WITNESS")unavailableStates++;continue;}
+            selected+=q.selected;rejected+=q.rejected;passed+=q.passed;unknown+=q.unknown;capacityWitnesses+=q.capacityAdjustedWitnesses??0;
+          }
+          const summary={mode:"BOUNDED_RECENT_PUBLIC_AUCTION_CAMPAIGN",attempted:reports.length,distinctAuctions:distinct.size,duplicateAuctionSamples:duplicates,unknownSamples,unavailableStates,selectedPairObservations:selected,rejectedPairObservations:rejected,partialStatePassObservations:passed,unknownPairObservations:unknown,capacityAdjustedWitnessObservations:capacityWitnesses,atomicSettlementsVerified:0,netProfit:null,decision:"NO_GO_FOR_LIVE_CAPITAL",limitations:["Pairs may overlap across different auctions; counts are observations not independent settlements","Recent published competitions are retrospective, not authorized live access","State checks do not prove execution or revenue"]};
+          fs.writeFileSync("evidence/recent-arbitrum.json",JSON.stringify(summary,null,2));
+          console.log(JSON.stringify(summary));
+          JS
       - name: Preserve aggregate evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: omega-recent-arbitrum
-          path: evidence/recent-arbitrum.json
+          path: evidence/*.json
           if-no-files-found: warn
-          retention-days: 3
+          retention-days: 14
