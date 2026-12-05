@@ -115,3 +115,53 @@ jobs:
           path: ${{ runner.temp }}/omega-evm-evidence.txt
           if-no-files-found: warn
           retention-days: 3
+  historical-replay:
+    name: Gnosis historical read-only replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Install checksum-pinned Cast
+        run: |
+          mkdir -p "$RUNNER_TEMP/omega-replay"
+          curl --fail --silent --show-error --location --max-time 120 https://github.com/foundry-rs/foundry/releases/download/v1.4.4/foundry_v1.4.4_linux_amd64.tar.gz -o "$RUNNER_TEMP/replay-foundry.tar.gz"
+          echo "22ba110a40e4de7791b007b08284e7b038c6bd4ce141b7ac34b5accec04f71a4  $RUNNER_TEMP/replay-foundry.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/replay-foundry.tar.gz" -C "$RUNNER_TEMP/omega-replay" cast
+          "$RUNNER_TEMP/omega-replay/cast" --version
+      - name: Replay previously mined Gnosis settlement locally
+        env:
+          TX: "0xe9fbcbba93bd2b7dc474ba7422b28de537c9e8d9e5157106a049e5de592f6cda"
+          EXPECTED_GAS: "734162"
+        run: |
+          cd "$RUNNER_TEMP/omega-replay"
+          export NO_COLOR=1
+          RPC="https://rpc.gnosischain.com"
+          if ! timeout 20 ./cast chain-id --rpc-url "$RPC" > chain.txt 2> chain-error.txt || [ "$(cat chain.txt)" != 100 ]; then
+            echo "REPLAY_UNAVAILABLE: chain identity not confirmed" | tee verdict.txt
+            exit 0
+          fi
+          set +e
+          timeout 120 ./cast run "$TX" --rpc-url "$RPC" > replay.txt 2>&1
+          rc=$?
+          set -e
+          printf 'exit=%s\nexpected_historical_gas=%s\n' "$rc" "$EXPECTED_GAS" > verdict.txt
+          if [ "$rc" -eq 0 ] && grep -Eq '^Transaction successfully executed\.?$' replay.txt; then
+            echo "LOCAL_REPLAY_SUCCESS" >> verdict.txt
+            gas="$(sed -nE 's/^Gas used: ([0-9]+)$/\1/p' replay.txt | tail -n 1)"
+            printf 'reported_local_gas=%s\n' "$gas" >> verdict.txt
+            if [ "$gas" = "$EXPECTED_GAS" ]; then echo "GAS_MATCH" >> verdict.txt; else echo "GAS_MATCH_NOT_ESTABLISHED" >> verdict.txt; fi
+          else
+            echo "REPLAY_NOT_VERIFIED" >> verdict.txt
+          fi
+          cat verdict.txt
+          tail -n 15 replay.txt | cut -c1-300
+          printf '## Historical replay (not Omega settlement or profit)\n\n' >> "$GITHUB_STEP_SUMMARY"
+          cat verdict.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve replay evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: omega-historical-replay
+          path: |
+            ${{ runner.temp }}/omega-replay/*.txt
+          if-no-files-found: warn
+          retention-days: 3
