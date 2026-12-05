@@ -1,0 +1,34 @@
+name: Omega quote product research
+on:
+  push:
+    branches: [smartflow-omega-rapid-mvp]
+    paths: ['omega/quote-product-research.cjs', '.github/workflows/omega-quote-product.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: omega-quote-product
+  cancel-in-progress: true
+jobs:
+  research:
+    if: github.repository == 'Brunzof/smartflow-defi-bot' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Fetch only isolated source
+        run: |
+          git init -q
+          git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir -p omega evidence
+          git show FETCH_HEAD:omega/quote-product-research.cjs > omega/quote-product-research.cjs
+      - name: Test quote parser and scenario arithmetic
+        run: node omega/quote-product-research.cjs --self-test
+      - name: Observe keyless quotes without wallet or execution
+        run: node omega/quote-product-research.cjs | tee evidence/quote-product.json
+      - name: Preserve research evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: omega-quote-product
+          path: evidence/quote-product.json
+          retention-days: 14
