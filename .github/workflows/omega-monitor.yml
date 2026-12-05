@@ -15,7 +15,7 @@ jobs:
   observe:
     if: github.repository == 'Brunzof/smartflow-defi-bot' && github.event.repository.private == false
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 23
     steps:
       - name: Fetch exact read-only sources
         run: |
@@ -29,13 +29,15 @@ jobs:
           node omega/scanner.cjs --self-test
           node omega/monitor.cjs --self-test
           node omega/extended-cycles.cjs --self-test
-      - name: Observe 12 bounded market snapshots
+      - name: Observe bounded market snapshots
+        env:
+          OMEGA_MONITOR_SAMPLES: ${{ github.event_name == 'push' && '60' || '12' }}
         run: |
           set +e
           node omega/monitor.cjs > evidence/monitor.json
           rc=$?
           set -e
-          node -e 'const r=require("./evidence/monitor.json"); const {samples,limitations,...summary}=r; console.log(JSON.stringify(summary)); console.log("## Bounded paper monitor"); console.log("- Successful samples: "+r.successful+"/"+r.attempted); console.log("- Distinct observed order hashes: "+r.distinctObservedOrderHashes); console.log("- Unverified candidate groups: "+r.distinctDisplayedGroups); console.log("- Extended structural cycle observations: "+r.extendedStructuralCycleObservations); console.log("- Extended unverified groups: "+r.extendedDistinctDisplayedGroups); console.log("- No atomic simulation or profit measurement");' | tee "$GITHUB_STEP_SUMMARY"
+          node -e 'const r=require("./evidence/monitor.json"); const {samples,limitations,...summary}=r; console.log(JSON.stringify(summary)); console.log("## Bounded paper monitor"); console.log("- Successful samples: "+r.successful+"/"+r.attempted); console.log("- Distinct observed order hashes: "+r.distinctObservedOrderHashes); console.log("- Unverified candidate groups: "+r.distinctDisplayedGroups); console.log("- Extended structural cycle observations: "+r.extendedStructuralCycleObservations); console.log("- Extended unverified groups: "+r.extendedDistinctDisplayedGroups); console.log("- Campaign verdict: "+r.campaignVerdict); console.log("- Live capital decision: "+r.liveCapitalDecision); console.log("- No atomic simulation or profit measurement");' | tee "$GITHUB_STEP_SUMMARY"
           exit "$rc"
       - name: Preserve observation report
         if: always()
