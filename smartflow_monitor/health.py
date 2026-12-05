@@ -5,6 +5,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
+from time import sleep
 from monitor import RPC, ReadError, quantity, address, hash32
 
 # Official PoolTogether deployment documentation, verified 2026-12-05.
@@ -103,12 +104,26 @@ def inspect_pool(network, rpc=None):
             'draw_period_seconds':period,'prize_token_address':'0x'+format(token,'040x'),
             'available_opportunities':None,'net_profit':None,'execution_authorized':False}
 
+def retry_snapshot(operation, delay=sleep):
+    errors=[]
+    for attempt in range(2):
+        try:
+            result=operation()
+            result['snapshot_attempts']=attempt+1
+            result['prior_snapshot_errors']=errors
+            return result
+        except (ReadError,TypeError,KeyError,ValueError,OverflowError) as e:
+            errors.append(str(e))
+            if attempt==0 and str(e) in ('block mismatch','snapshot changed'):
+                delay(1)
+                continue
+            return {'status':'UNAVAILABLE','error':str(e),'snapshot_attempts':attempt+1,
+                    'prior_snapshot_errors':errors,'available_opportunities':None,
+                    'net_profit':None,'execution_authorized':False}
+    raise AssertionError('unreachable')
+
 def safe_inspect(network):
-    try:
-        return inspect_pool(network)
-    except (ReadError,TypeError,KeyError,ValueError,OverflowError) as e:
-        return {'network':network,'status':'UNAVAILABLE','error':str(e),
-                'available_opportunities':None,'net_profit':None,'execution_authorized':False}
+    return {'network':network,**retry_snapshot(lambda:inspect_pool(network))}
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)

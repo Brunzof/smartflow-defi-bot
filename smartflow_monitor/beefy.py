@@ -7,7 +7,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from monitor import RPC, NoRedirect, ReadError, address, quantity, hash32
-from health import word, utc
+from health import word, utc, retry_snapshot
 
 API='https://api.beefy.finance/vaults'
 MAX_API_BYTES=32_000_000
@@ -111,9 +111,7 @@ def probe(item,rpc=None):
             'reward_token_verified':False,'gas_estimate':None,'net_profit':None,'execution_authorized':False}
 
 def safe_probe(item):
-    try:return probe(item)
-    except (ReadError,ValueError,KeyError,TypeError,OverflowError) as e:
-        return {**item,'status':'UNAVAILABLE','error':str(e),'call_reward_raw':None,'net_profit':None,'execution_authorized':False}
+    return {**item,'call_reward_raw':None,**retry_snapshot(lambda:probe(item))}
 
 def main():
     try: result=inventory(fetch_vaults())

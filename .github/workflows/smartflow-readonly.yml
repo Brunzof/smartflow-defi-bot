@@ -38,6 +38,7 @@ jobs:
           set -o pipefail
           python3 smartflow_monitor/health.py | tee "$RUNNER_TEMP/pool-health.json"
       - name: Scan only active-state PoolTogether pools
+        if: ${{ !cancelled() && steps.unit.outcome == 'success' }}
         shell: bash
         run: |
           python3 - <<'PY'

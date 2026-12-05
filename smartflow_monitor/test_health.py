@@ -58,4 +58,21 @@ class LifecycleTests(unittest.TestCase):
         for chain,pool,url in DEPLOYMENTS.values():
             self.assertEqual(address(pool),pool);self.assertTrue(url.startswith('https://'))
 
+    def test_retry_changed_snapshot(self):
+        calls=[]
+        def operation():
+            calls.append(1)
+            if len(calls)==1:raise ReadError('snapshot changed')
+            return {'status':'SHUTDOWN'}
+        r=retry_snapshot(operation,delay=lambda _:None)
+        self.assertEqual(r['snapshot_attempts'],2);self.assertEqual(r['prior_snapshot_errors'],['snapshot changed'])
+    def test_retry_exhausted(self):
+        def operation():raise ReadError('block mismatch')
+        r=retry_snapshot(operation,delay=lambda _:None)
+        self.assertEqual(r['status'],'UNAVAILABLE');self.assertEqual(r['snapshot_attempts'],2)
+    def test_no_retry_deterministic_failure(self):
+        def operation():raise ReadError('chain mismatch')
+        r=retry_snapshot(operation,delay=lambda _:None)
+        self.assertEqual(r['snapshot_attempts'],1);self.assertEqual(r['status'],'UNAVAILABLE')
+
 if __name__=='__main__': unittest.main()
