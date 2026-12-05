@@ -21,13 +21,17 @@ jobs:
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           mkdir -p omega
           git show FETCH_HEAD:omega/scanner.cjs > omega/scanner.cjs
+          git show FETCH_HEAD:omega/valuation.cjs > omega/valuation.cjs
       - name: Verify standalone scanner
         run: |
           node --version
           node omega/scanner.cjs --self-test
+          node omega/valuation.cjs --self-test
       - name: Read public live orders
         run: |
-          node omega/scanner.cjs > omega-report.json
+          node omega/scanner.cjs > omega-raw.json
+          node omega/valuation.cjs omega-raw.json > omega-report.json
+          node -e 'console.log(JSON.stringify(require("./omega-report.json").valuation));'
           node -e 'const r=require("./omega-report.json"); for(const s of r.scans) console.log(JSON.stringify({scenario:s.scenario,received:s.received,accepted:s.accepted,examined:s.examined,candidates:s.candidateCount,rejected:s.rejected,netProfit:s.netProfit}));'
           node -e 'const r=require("./omega-report.json"); console.log("## Omega paper research — not realized profit"); for(const s of r.scans) console.log("- "+s.scenario+": "+s.received+" received, "+s.accepted+" accepted, "+s.examined+" combinations, "+s.candidateCount+" unverified candidates; rejected: "+JSON.stringify(s.rejected));' >> "$GITHUB_STEP_SUMMARY"
       - name: Retain JSON evidence
