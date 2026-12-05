@@ -176,29 +176,32 @@ function stateVerdict(o,fill,balance,allowance,filled,timestamp){
 async function historicalRpc(url,method,params){
  if(!["eth_chainId","eth_getBlockByNumber","eth_call"].includes(method))throw Error("method forbidden");
  const j=await request(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params}),signal:AbortSignal.timeout(8000)});
- if(j.id!==1||j.error||j.result==null)throw Error("RPC result unavailable");
+ if(j.id!==1)throw Error("RPC response ID mismatch");
+ if(j.error)throw Error("RPC "+String(j.error.code).slice(0,12)+": "+String(j.error.message??"unavailable").replace(/[\r\n]/g," ").slice(0,180));
+ if(j.result==null)throw Error("RPC null result");
  return j.result;
 }
 async function auditArbitrumState(selection,block){
  if(!selection.top)return {status:"NO_WITNESS"};
  if(!Number.isSafeInteger(block)||block<1)return {status:"UNKNOWN",reason:"missing block"};
  const tag="0x"+block.toString(16),errors=[];
- for(const url of ["https://arb1.arbitrum.io/rpc","https://arbitrum-one-rpc.publicnode.com"]){
+ for(const url of ["https://arb1.arbitrum.io/rpc","https://arbitrum-one-rpc.publicnode.com","https://arbitrum.drpc.org"]){
+  let stage="chain_identity";
   try{
    const rpc=(m,p)=>historicalRpc(url,m,p),call=(to,data)=>rpc("eth_call",[{to,data},tag]);
    if(await rpc("eth_chainId",[])!=="0xa4b1")throw Error("wrong chain");
-   const b=await rpc("eth_getBlockByNumber",[tag,false]);
+   stage="historical_block";const b=await rpc("eth_getBlockByNumber",[tag,false]);
    if(typeof b.hash!=="string"||!/^0x[0-9a-f]{64}$/i.test(b.hash)||BigInt(b.number)!==BigInt(block)||!/^0x[0-9a-f]+$/i.test(b.timestamp))throw Error("bad historical block");
    const timestamp=Number(BigInt(b.timestamp));if(!Number.isSafeInteger(timestamp))throw Error("bad timestamp");
-   const relayer=rpcAddress(await call(settlement,"0x9b552cc2"));
+   stage="historical_vault_relayer";const relayer=rpcAddress(await call(settlement,"0x9b552cc2"));stage="historical_balances_allowances_and_fills";
    const legs=await Promise.all(selection.top.witness.legs.map(async({order:o,fill})=>{
     const ownerWord=o.owner.slice(2).padStart(64,"0"),spenderWord=relayer.slice(2).padStart(64,"0");
     const [balance,allowance,filled]=await Promise.all([call(o.a,"0x70a08231"+ownerWord),call(o.a,"0xdd62ed3e"+ownerWord+spenderWord),call(settlement,filledCalldata(o.id))]);
     return stateVerdict(o,fill,rpcWord(balance),rpcWord(allowance),rpcWord(filled),timestamp);
    }));
-   const after=await rpc("eth_getBlockByNumber",[tag,false]);if(after.hash!==b.hash)throw Error("block changed");
+   stage="block_consistency";const after=await rpc("eth_getBlockByNumber",[tag,false]);if(after.hash!==b.hash)throw Error("block changed");
    return {status:legs.some(l=>l.status==="STATE_CONDITION_NOT_MET")?"STATE_CONDITION_NOT_MET":"READ_ONLY_STATE_CONDITIONS_MET",block,blockHash:b.hash,source:url,legs,blockState:"END_OF_AUCTION_START_BLOCK_NOT_EXACT_AUCTION_STATE",signatureVerified:false,atomicSimulation:"NOT_PERFORMED",profit:null};
-  }catch(e){errors.push({source:url,reason:e.message});}
+  }catch(e){errors.push({source:url,stage,reason:e.message});}
  }
  return {status:"UNKNOWN",errors,atomicSimulation:"NOT_PERFORMED",profit:null};
 }
