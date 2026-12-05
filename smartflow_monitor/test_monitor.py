@@ -57,7 +57,7 @@ class Tests(unittest.TestCase):
     def test_rollup_fee(self):
         r=receipt_report(receipt(l1Fee=hex(10**12)),TX,POOL,[decode(log(),POOL)],True); self.assertEqual(r['known_cost_native'],'0.000101000000000000')
     def test_block_limit(self):
-        with self.assertRaises(ReadError): scan('gnosis',blocks=501,rpc=Fake())
+        with self.assertRaises(ReadError): scan('gnosis',blocks=5001,rpc=Fake())
     def test_no_send(self):
         rpc=RPC('gnosis')
         for m in ['eth_sendRawTransaction','eth_sendTransaction','personal_sign','eth_sign','eth_signTransaction','wallet_sendCalls']:
@@ -73,5 +73,31 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError): paper(reward=val)
     def test_units_exact(self):
         self.assertEqual(units(1),'0.000000000000000001')
+
+    def test_chunk_coverage(self):
+        f=Fake(eth_blockNumber=hex(2000),eth_getLogs=[])
+        r=scan('gnosis',blocks=1001,rpc=f)
+        ranges=[(quantity(p[0]['fromBlock']),quantity(p[0]['toBlock'])) for m,p in f.calls if m=='eth_getLogs']
+        self.assertEqual(ranges,[(988,1487),(1488,1987),(1988,1988)])
+        self.assertEqual(r['from_block'],988)
+    def test_wrong_chunk(self):
+        f=Fake(eth_blockNumber=hex(2000),eth_getLogs=[log()])
+        with self.assertRaises(ReadError): scan('gnosis',blocks=1001,rpc=f)
+    def test_fallback(self):
+        order=[]
+        def factory(network,fallback=False):
+            order.append(fallback)
+            return Fake(eth_chainId='0x64' if fallback else '0x1')
+        r=scan_live('gnosis',blocks=120,rpc_factory=factory)
+        self.assertEqual(order,[False,True]); self.assertEqual(r['endpoint'],FALLBACKS['gnosis'])
+        self.assertEqual(len(r['prior_endpoint_errors']),1)
+    def test_both_fail(self):
+        r=scan_live('gnosis',blocks=120,rpc_factory=lambda *a,**k:Fake(eth_chainId='0x1'))
+        self.assertEqual(r['status'],'UNAVAILABLE'); self.assertEqual(len(r['endpoint_errors']),2)
+        self.assertIsNone(r['available_opportunities'])
+    def test_fallback_no_send(self):
+        with self.assertRaisesRegex(ReadError,'forbidden'): RPC('base',fallback=True).call('eth_sendRawTransaction',[])
+    def test_bad_endpoint(self):
+        with self.assertRaises(ReadError): RPC('gnosis',fallback='https://invalid.example')
 
 if __name__=='__main__': unittest.main()

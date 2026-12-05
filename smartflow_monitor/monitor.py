@@ -16,6 +16,13 @@ NETWORKS = {
     'optimism': (10, 'https://mainnet.optimism.io', '0xf35fe10ffd0a9672d0095c435fd8767a7fe29b55', 'WETH', 'ETH'),
     'gnosis': (100, 'https://rpc.gnosischain.com', '0x0c08c2999e1a14569554eddbcda9da5e1918120f', 'WXDAI', 'XDAI'),
 }
+FALLBACKS = {
+    'base': 'https://base-rpc.publicnode.com',
+    'optimism': 'https://optimism-rpc.publicnode.com',
+    'gnosis': 'https://gnosis-rpc.publicnode.com',
+}
+MAX_BLOCKS = 5000
+LOG_CHUNK = 500
 ALLOWED = frozenset({'eth_chainId', 'eth_blockNumber', 'eth_getCode', 'eth_getLogs', 'eth_getTransactionReceipt'})
 MAX_BODY = 4_000_000
 MAX_LOGS = 3000
@@ -46,10 +53,10 @@ def units(n):
     return ('-' if n < 0 else '') + str(abs(n)//10**18) + '.' + str(abs(n)%10**18).zfill(18)
 
 class RPC:
-    def __init__(self, network):
-        if network not in NETWORKS:
-            raise ReadError('unknown network')
-        self.url = NETWORKS[network][1]
+    def __init__(self, network, fallback=False):
+        if network not in NETWORKS or type(fallback) is not bool:
+            raise ReadError('unknown network or endpoint')
+        self.url = FALLBACKS[network] if fallback else NETWORKS[network][1]
         self.opener = urllib.request.build_opener(NoRedirect())
     def call(self, method, params):
         if method not in ALLOWED:
@@ -62,10 +69,12 @@ class RPC:
             if len(raw) > MAX_BODY:
                 raise ReadError('response too large')
             value = json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            raise ReadError(f'{method}: HTTP {exc.code}') from exc
         except (OSError, ValueError, UnicodeError) as exc:
-            raise ReadError('RPC unavailable or malformed response') from exc
+            raise ReadError(f'{method}: unavailable or malformed response') from exc
         if not isinstance(value, dict) or value.get('id') != 1 or value.get('jsonrpc') != '2.0' or 'error' in value or 'result' not in value:
-            raise ReadError('RPC error or invalid envelope')
+            raise ReadError(f'{method}: RPC error or invalid envelope')
         return value['result']
 
 def decode(log, pool):
@@ -123,7 +132,7 @@ def receipt_report(receipt, tx, pool, expected, rollup):
             'net_profit':None,'note':'Historical allocations, not necessarily withdrawn; other costs and token conversion not measured.'}
 
 def scan(network, blocks=120, receipt_limit=10, rpc=None):
-    if type(blocks) is not int or not 1<=blocks<=500 or type(receipt_limit) is not int or not 1<=receipt_limit<=20:
+    if type(blocks) is not int or not 1<=blocks<=MAX_BLOCKS or type(receipt_limit) is not int or not 1<=receipt_limit<=20:
         raise ReadError('limits out of range')
     chain,_,pool,token,native=NETWORKS[network]
     rpc=rpc or RPC(network)
@@ -135,9 +144,16 @@ def scan(network, blocks=120, receipt_limit=10, rpc=None):
     code=rpc.call('eth_getCode',[pool,hex(end)])
     if not isinstance(code,str) or not re.fullmatch(r'0x(?:[0-9a-fA-F]{2})+',code) or not int(code,16):
         raise ReadError('prize pool code not found')
-    logs=rpc.call('eth_getLogs',[{'address':pool,'topics':[TOPIC],'fromBlock':hex(start),'toBlock':hex(end)}])
-    if not isinstance(logs,list) or len(logs)>MAX_LOGS:
-        raise ReadError('log response exceeds limits')
+    logs=[]
+    for low in range(start,end+1,LOG_CHUNK):
+        high=min(end,low+LOG_CHUNK-1)
+        batch=rpc.call('eth_getLogs',[{'address':pool,'topics':[TOPIC],'fromBlock':hex(low),'toBlock':hex(high)}])
+        if not isinstance(batch,list) or len(logs)+len(batch)>MAX_LOGS:
+            raise ReadError('log response exceeds limits')
+        for raw in batch:
+            if not isinstance(raw,dict) or not low<=quantity(raw.get('blockNumber'))<=high:
+                raise ReadError('event outside requested range')
+        logs.extend(batch)
     grouped=defaultdict(list); seen={}
     for raw in logs:
         c=decode(raw,pool)
@@ -161,6 +177,21 @@ def scan(network, blocks=120, receipt_limit=10, rpc=None):
             'truncated_receipts':len(ordered)>receipt_limit,'records':records,
             'status':'PARTIAL' if errors or len(ordered)>receipt_limit else 'OBSERVED',
             'available_opportunities':None,'realized_profit':None,'historical_only':True}
+
+def scan_live(network, blocks=MAX_BLOCKS, rpc_factory=RPC):
+    errors=[]
+    # Retry the complete snapshot on another fixed endpoint, not a mixture of chain states.
+    for fallback in (False,True):
+        try:
+            result=scan(network,blocks=blocks,rpc=rpc_factory(network,fallback=fallback))
+            result['endpoint']=FALLBACKS[network] if fallback else NETWORKS[network][1]
+            result['prior_endpoint_errors']=errors
+            return result
+        except (ReadError, TypeError, KeyError) as exc:
+            errors.append({'endpoint':FALLBACKS[network] if fallback else NETWORKS[network][1],
+                           'error':str(exc)})
+    return {'network':network,'status':'UNAVAILABLE','endpoint_errors':errors,
+            'available_opportunities':None,'realized_profit':None}
 
 def paper(attempts=30, success_percent=60, reward='2', success_cost='0.2', failed_cost='0.1', capital='500'):
     if type(attempts) is not int or not 0<=attempts<=10000 or type(success_percent) is not int or not 0<=success_percent<=100:
@@ -187,12 +218,12 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live-read',action='store_true',help='Read historical on-chain activity only')
     parser.add_argument('--network',choices=NETWORKS,action='append')
+    parser.add_argument('--blocks',type=int,choices=range(1,MAX_BLOCKS+1),default=MAX_BLOCKS,metavar='1..5000')
     args=parser.parse_args()
     report={'timestamp_utc':datetime.now(timezone.utc).isoformat(),'mode':'READ_ONLY','paper':paper(),'networks':[]}
     if args.live_read:
         for network in args.network or NETWORKS:
-            try: report['networks'].append(scan(network))
-            except (ReadError, TypeError, KeyError) as e: report['networks'].append({'network':network,'status':'UNAVAILABLE','error':str(e),'available_opportunities':None,'realized_profit':None})
+            report['networks'].append(scan_live(network,blocks=args.blocks))
     print(json.dumps(report,indent=2,ensure_ascii=False))
     if args.live_read and any(n['status']=='UNAVAILABLE' or n.get('receipt_errors') for n in report['networks']): return 2
     return 0
