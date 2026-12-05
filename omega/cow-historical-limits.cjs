@@ -30,7 +30,7 @@ function partialWitness(x,y){
    const minP=ceilDiv(q*b.bq,b.s);
    if(p<minP||(p===minP&&q===minQ))continue;
    if(p===a.s&&q===b.s)continue;
-   return {p,q,minP,minQ,residuals:[[a.a,p-minP],[b.a,q-minQ]]};
+   return {p,q,minP,minQ,legs:[{order:a,fill:p},{order:b,fill:q}],residuals:[[a.a,p-minP],[b.a,q-minQ]]};
   }
   return null;
  }
@@ -91,7 +91,7 @@ function valueSummary(values,missing){
  const sorted=values.slice().sort((a,b)=>a<b?-1:a>b?1:0);
  return {pricedWitnessPairs:sorted.length,unpricedWitnessPairs:missing,maximumReferenceResidualNativeAtoms:sorted.length?sorted.at(-1).toString():null,medianLowerReferenceResidualNativeAtoms:sorted.length?sorted[Math.floor((sorted.length-1)/2)].toString():null,zeroRoundedNativeAtomValues:sorted.filter(x=>x===0n).length,sharedReciprocalZeroFeeSellBenchmark:"NO_POSITIVE_NONNEGATIVE_RESIDUAL",directionalPriceAndFeeCompliance:"NOT_VERIFIED",solverRevenue:null,netProfit:null};
 }
-function inspect(rows,requested,prices={}){
+function inspect(rows,requested,prices={},privateSelection=null){
  if(!Array.isArray(rows))throw Error("unexpected batch response");
  const allowed=new Set(requested),seen=new Set(),dupes=new Set(),valid=[],partial=[],reject={};let errors=0;
  const no=k=>{reject[k]=(reject[k]||0)+1;};
@@ -105,7 +105,7 @@ function inspect(rows,requested,prices={}){
   if(o.kind!=="sell"||typeof o.partiallyFillable!=="boolean"||o.isLiquidityOrder!==false||o.feeAmount!=="0"||o.sellTokenBalance!=="erc20"||o.buyTokenBalance!=="erc20"){no("unsupported_order_terms");continue;}
   if(!addr(o.sellToken)||!addr(o.buyToken)||!addr(o.owner)||!qty(o.sellAmount)||!qty(o.buyAmount)){no("invalid_asset_or_amount");continue;}
   const a=o.sellToken.toLowerCase(),b=o.buyToken.toLowerCase();if(a===b){no("same_asset");continue;}
-  const record={a,b,s:BigInt(o.sellAmount),bq:BigInt(o.buyAmount),owner:o.owner.toLowerCase(),partial:o.partiallyFillable};
+  const record={a,b,s:BigInt(o.sellAmount),bq:BigInt(o.buyAmount),owner:o.owner.toLowerCase(),partial:o.partiallyFillable,id,executedBeforeFees:o.executedSellAmountBeforeFees};
   partial.push(record);
   if(record.partial)no("partial_order_excluded_from_full_baseline");else valid.push(record);
  }
@@ -121,13 +121,39 @@ function inspect(rows,requested,prices={}){
  for(let i=0;i<partial.length;i++)for(let j=i+1;j<partial.length;j++){
   const x=partial[i],y=partial[j];if(x.a!==y.b||x.b!==y.a||x.owner===y.owner||(!x.partial&&!y.partial))continue;
   partialReciprocalPairs++;if(x.s*y.s>=x.bq*y.bq)partialLimitCompatiblePairs++;
-  const w=partialWitness(x,y);if(w){partialPositiveWitnessPairs++;const v=referenceValue(w,prices);if(v===null)unpriced++;else values.push(v);}
+  const w=partialWitness(x,y);if(w){partialPositiveWitnessPairs++;const v=referenceValue(w,prices);if(v===null)unpriced++;else {values.push(v);if(privateSelection&&(!privateSelection.top||v>privateSelection.top.value))privateSelection.top={value:v,witness:w};}}
  }
  return {referenceResidual:valueSummary(values,unpriced),eligibleIncludingPartial:partial.length,partialReciprocalPairs,partialLimitCompatiblePairs,partialPositiveWitnessPairs,requested:requested.length,returned:rows.length,matchedUnique:seen.size,missing:requested.length-seen.size,reportedErrors:errors,eligibleOriginalOrders:valid.length,rejected:reject,reciprocalPairs:reciprocal,limitCompatiblePairs:limitCompatible,fullAmountNonnegativePairs:fullAmountNonnegative,positiveOriginalAmountResidualPairs:positiveResidual};
 }
 async function request(url,options={}){
  const r=await fetch(url,{...options,redirect:"error",signal:AbortSignal.timeout(20000),headers:{accept:"application/json",...(options.headers??{})}});
  if(!r.ok)throw Error("HTTP "+r.status);return r.json();
+}
+// Hindsight trade history: reconstruct an API-reported interval at auction start.
+// Same-block trades are ambiguous. No balance, cancellation, signature or fee proof.
+function historicalCapacity(order,fill,trades,block){
+ if(!Number.isSafeInteger(block)||block<1||!Array.isArray(trades)||trades.length>=1000||!uid(order.id)||typeof order.executedBeforeFees!=="string"||!/^\d{1,78}$/.test(order.executedBeforeFees))throw Error("incomplete trade history");
+ let prior=0n,same=0n,total=0n;const seen=new Set();
+ for(const t of trades){
+  if(t.orderUid?.toLowerCase()!==order.id||t.sellToken?.toLowerCase()!==order.a||t.buyToken?.toLowerCase()!==order.b||t.owner?.toLowerCase()!==order.owner||!Number.isSafeInteger(t.blockNumber)||t.blockNumber<1||!Number.isSafeInteger(t.logIndex)||t.logIndex<0||!qty(t.sellAmountBeforeFees))throw Error("trade mismatch");
+  const key=t.blockNumber+":"+t.logIndex;if(seen.has(key))throw Error("duplicate trade");seen.add(key);
+  const n=BigInt(t.sellAmountBeforeFees);total+=n;
+  if(t.blockNumber<block)prior+=n;else if(t.blockNumber===block)same+=n;
+ }
+ if(total!==BigInt(order.executedBeforeFees)||total>order.s)throw Error("trade totals inconsistent with order metadata");
+ const upper=order.s-prior,lower=upper-same;
+ return {status:fill>upper?"INSUFFICIENT_BEFORE_AUCTION":fill>lower?"SAME_BLOCK_AMBIGUOUS":"WITHIN_RECONSTRUCTED_CAPACITY",priorTradeCount:trades.filter(t=>t.blockNumber<block).length,sameBlockTradeCount:trades.filter(t=>t.blockNumber===block).length,tradeCount:trades.length,priorFilledBps:(prior*10000n/order.s).toString(),witnessFillBps:(fill*10000n/order.s).toString(),postHistoryFilledBps:(total*10000n/order.s).toString()};
+}
+async function auditTop(base,selection,block){
+ if(!selection.top)return {status:"NO_PRICED_WITNESS"};
+ if(!Number.isSafeInteger(block)||block<1)return {status:"UNKNOWN",reason:"missing auction start block"};
+ try{
+  const legs=await Promise.all(selection.top.witness.legs.map(async({order,fill})=>{
+   const trades=await request(base+"v2/trades?orderUid="+order.id+"&offset=0&limit=1000");
+   return historicalCapacity(order,fill,trades,block);
+  }));
+  return {status:legs.some(l=>l.status==="INSUFFICIENT_BEFORE_AUCTION")?"ORIGINAL_WITNESS_EXCEEDS_CAPACITY":legs.some(l=>l.status==="SAME_BLOCK_AMBIGUOUS")?"SAME_BLOCK_AMBIGUOUS":"API_HISTORY_CAPACITY_NOT_DISPROVED",auctionStartBlock:block,referenceResidualNativeAtoms:selection.top.value.toString(),legs,executionVerified:false,profit:null};
+ }catch(e){return {status:"UNKNOWN",reason:e.message,executionVerified:false,profit:null};}
 }
 async function run([network,path,id]){
  const base="https://api.cow.fi/"+path+"/api/";
@@ -139,7 +165,8 @@ async function run([network,path,id]){
   // Documented read-only lookup: POST /orders/by_uids is a query, not order creation.
   const rows=[];
   for(let i=0;i<sample.length;i+=128){const batch=await request(base+"v1/orders/by_uids",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(sample.slice(i,i+128))});if(!Array.isArray(batch))throw Error("unexpected batch response");rows.push(...batch);}
-  return {network,auctionId:id,status:"HISTORICAL_SAMPLE",auctionOrderCount:new Set(a.auction.orders.map(x=>x.toLowerCase())).size,...inspect(rows,sample,a.auction?.prices),rateGraph:rateGraph(rows,sample)};
+  const selection={};const report=inspect(rows,sample,a.auction?.prices,selection);
+  return {network,auctionId:id,status:"HISTORICAL_SAMPLE",auctionOrderCount:new Set(a.auction.orders.map(x=>x.toLowerCase())).size,...report,topWitnessHistory:await auditTop(base,selection,a.auctionStartBlock),rateGraph:rateGraph(rows,sample)};
  }catch(e){return {network,auctionId:id,status:"UNKNOWN",error:e.message};}
 }
 function selfTest(){
@@ -192,10 +219,21 @@ function selfTest(){
  assert.throws(()=>sharedPriceBenchmark(1n,1n,0n,1n));
  let checked=0;for(let p=1n;p<=12n;p++)for(let q=1n;q<=12n;q++)for(let n=1n;n<=8n;n++)for(let d=1n;d<=8n;d++){const r=sharedPriceBenchmark(p,q,n,d);assert.ok(!(r.a>=0n&&r.b>=0n&&(r.a>0n||r.b>0n)));checked++;}
  assert.equal(checked,9216);
- console.log(JSON.stringify({passed:39,sharedPriceGridCases:checked}));
+ const ho={id:id(1),a:token(1),b:token(2),owner:token(11),s:100n,executedBeforeFees:"60"};
+ const tr=(blockNumber,logIndex,amount)=>({orderUid:ho.id,sellToken:ho.a,buyToken:ho.b,owner:ho.owner,blockNumber,logIndex,sellAmountBeforeFees:String(amount)});
+ const history=[tr(9,0,30),tr(10,1,20),tr(11,0,10)];
+ assert.equal(historicalCapacity(ho,71n,history,10).status,"INSUFFICIENT_BEFORE_AUCTION");
+ assert.equal(historicalCapacity(ho,60n,history,10).status,"SAME_BLOCK_AMBIGUOUS");
+ assert.equal(historicalCapacity(ho,50n,history,10).status,"WITHIN_RECONSTRUCTED_CAPACITY");
+ assert.equal(historicalCapacity(ho,50n,history,10).priorFilledBps,"3000");
+ assert.throws(()=>historicalCapacity(ho,50n,history.slice(0,2),10));
+ assert.throws(()=>historicalCapacity(ho,50n,[...history,history[0]],10));
+ assert.throws(()=>historicalCapacity(ho,50n,history,0));
+ assert.throws(()=>historicalCapacity(ho,50n,[{...history[0],orderUid:id(2)},...history.slice(1)],10));
+ console.log(JSON.stringify({passed:47,sharedPriceGridCases:checked}));
 }
 async function main(){
  if(process.argv.includes("--self-test")){selfTest();return;}
- console.log(JSON.stringify({mode:"FIXED_HISTORICAL_ORIGINAL_LIMIT_DIAGNOSTIC",sampledAt:new Date().toISOString(),liveOrders:false,simulationPerformed:false,profitMeasured:false,limitations:["Reference residuals are hypothetical values using the historical auction price marks, not receipts; values are not summed across overlapping pairs. A common reciprocal zero-fee sell benchmark is not the current directional fee-aware CoW protocol.","Sample of at most 512 sorted UID-spaced original order records per fixed historical auction, not representative of full order book","Original signed amounts do not reconstruct remaining quantities, balances, validity, fees or executable auction state","Compatible limits and positive residuals are mathematical diagnostics, not solver revenue; no execution eligibility established","Partial witnesses use rounded-up proportional minimum receipts and original caps, at least one actual partial fill, and bounded probes. No uniform clearing-price, remaining amount, fee or settlement verification; a missed witness is not proof of infeasibility." ,"Rate graph is an optimistic exact-ratio relaxation over original buy and sell limits, up to six edges. Positive closed walks can repeat edges and do not establish feasible settlements; no positive walk in a completed sample excludes only that relaxed sampled cycle class."],networks:await Promise.all(cases.map(run))},null,2));
+ console.log(JSON.stringify({mode:"FIXED_HISTORICAL_ORIGINAL_LIMIT_DIAGNOSTIC",sampledAt:new Date().toISOString(),liveOrders:false,simulationPerformed:false,profitMeasured:false,limitations:["Top witness only: public indexed trade history, complete page under 1000 and matching current aggregate required. Auction-start-block capacity is an interval because same-block ordering is unknown. This is not proof of available funds or settlement eligibility.","Reference residuals are hypothetical values using the historical auction price marks, not receipts; values are not summed across overlapping pairs. A common reciprocal zero-fee sell benchmark is not the current directional fee-aware CoW protocol.","Sample of at most 512 sorted UID-spaced original order records per fixed historical auction, not representative of full order book","Original signed amounts do not reconstruct remaining quantities, balances, validity, fees or executable auction state","Compatible limits and positive residuals are mathematical diagnostics, not solver revenue; no execution eligibility established","Partial witnesses use rounded-up proportional minimum receipts and original caps, at least one actual partial fill, and bounded probes. No uniform clearing-price, remaining amount, fee or settlement verification; a missed witness is not proof of infeasibility." ,"Rate graph is an optimistic exact-ratio relaxation over original buy and sell limits, up to six edges. Positive closed walks can repeat edges and do not establish feasible settlements; no positive walk in a completed sample excludes only that relaxed sampled cycle class."],networks:await Promise.all(cases.map(run))},null,2));
 }
 main().catch(e=>{console.error(e.message);process.exitCode=1;});
