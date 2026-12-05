@@ -20,13 +20,14 @@ jobs:
           git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           mkdir -p omega evidence
-          for file in scanner valuation dashboard; do git show "FETCH_HEAD:omega/$file.cjs" > "omega/$file.cjs"; done
+          for file in scanner valuation dashboard census; do git show "FETCH_HEAD:omega/$file.cjs" > "omega/$file.cjs"; done
       - name: Verify standalone modules
         run: |
           node --version
           node omega/scanner.cjs --self-test
           node omega/valuation.cjs --self-test
           node omega/dashboard.cjs --self-test
+          node omega/census.cjs --self-test
       - name: Collect three bounded live snapshots
         run: |
           for i in 1 2 3; do
@@ -36,6 +37,11 @@ jobs:
             node -e 'const r=require("./"+process.argv[1]); console.log(JSON.stringify({snapshot:r.retrievedAt,chain:r.chainState.sourceStatus,checked:r.chainState.checked,price:r.valuation.priceSourceStatus,gas:r.valuation.gasSourceStatus,scans:r.scans.map(s=>({scenario:s.scenario,received:s.received,accepted:s.accepted,examined:s.examined,candidates:s.candidateCount,rejected:s.rejected}))}));' "evidence/report-$i.json"
             if [ "$i" -lt 3 ]; then sleep 10; fi
           done
+      - name: Read-only multi-chain market census
+        run: |
+          node omega/census.cjs > evidence/census.json
+          node -e 'const r=require("./evidence/census.json");for(const {hashes,...n} of r.networks)console.log(JSON.stringify(n));'
+          node -e 'const r=require("./evidence/census.json");console.log("## Market census (not executable opportunities)");for(const n of r.networks)console.log("- "+n.network+": "+n.status+", unique open orders "+(n.uniqueOpen??"unknown"));' >> "$GITHUB_STEP_SUMMARY"
       - name: Build offline Arabic dashboard
         if: always()
         run: |
@@ -52,5 +58,6 @@ jobs:
           path: |
             evidence/report-*.json
             evidence/index.html
+            evidence/census.json
           if-no-files-found: warn
           retention-days: 3
