@@ -14,7 +14,7 @@ function summarize(p){
   if(s.filteredOut===true)filtered++;
   for(const o of s.orders)if(orders.has(o.id.toLowerCase()))touched.add(o.id.toLowerCase());
  }
- return {auctionId:p.auctionId,auctionStartBlock:p.auctionStartBlock??null,uniqueAuctionOrders:orders.size,solutions:p.solutions.length,uniqueKnownSolvers:solvers.size,winningSolutions:winners,filteredSolutions:filtered,auctionOrdersTouched:touched.size,reportedTransactionHashes:new Set(p.transactionHashes.map(x=>x.toLowerCase())).size};
+ return {auctionId:p.auctionId,auctionStartBlock:p.auctionStartBlock??null,uniqueAuctionOrders:orders.size,solutions:p.solutions.length,uniqueKnownSolvers:solvers.size,winningSolutions:winners,filteredSolutions:filtered,auctionOrdersTouched:touched.size,reportedTransactionHashes:new Set(p.transactionHashes.map(x=>x.toLowerCase())).size,receiptSample:[...new Set(p.transactionHashes.map(x=>x.toLowerCase()))].slice(0,3)};
 }
 async function inspect([network,path]){
  const source="https://api.cow.fi/"+path+"/api/v2/solver_competition/latest";
