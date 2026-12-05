@@ -155,6 +155,53 @@ async function auditTop(base,selection,block){
   return {status:legs.some(l=>l.status==="INSUFFICIENT_BEFORE_AUCTION")?"ORIGINAL_WITNESS_EXCEEDS_CAPACITY":legs.some(l=>l.status==="SAME_BLOCK_AMBIGUOUS")?"SAME_BLOCK_AMBIGUOUS":"API_HISTORY_CAPACITY_NOT_DISPROVED",auctionStartBlock:block,referenceResidualNativeAtoms:selection.top.value.toString(),legs,executionVerified:false,profit:null};
  }catch(e){return {status:"UNKNOWN",reason:e.message,executionVerified:false,profit:null};}
 }
+// Public historical state check, Arbitrum only. No calls that modify state.
+const settlement="0x9008d19f58aabd9ed0d60971565aa8510560ab41";
+const word=n=>BigInt(n).toString(16).padStart(64,"0");
+function filledCalldata(id){
+ if(!uid(id))throw Error("invalid order identifier");
+ return "0x2479fb6e"+word(32)+word(56)+id.slice(2).padEnd(128,"0");
+}
+function rpcWord(v){if(typeof v!=="string"||!/^0x[0-9a-f]{64}$/i.test(v))throw Error("invalid return word");return BigInt(v);}
+function rpcAddress(v){rpcWord(v);const a="0x"+v.slice(26).toLowerCase();if(!/^0x0{24}/i.test(v)||!addr(a))throw Error("invalid relayer");return a;}
+function stateVerdict(o,fill,balance,allowance,filled,timestamp){
+ const expiry=Number.parseInt(o.id.slice(-8),16);
+ const insufficient=[];
+ if(timestamp>expiry)insufficient.push("expired");
+ if(balance<fill)insufficient.push("balance");
+ if(allowance<fill)insufficient.push("allowance");
+ if(filled>o.s||fill>o.s-filled)insufficient.push("filled_amount");
+ return {status:insufficient.length?"STATE_CONDITION_NOT_MET":"READ_ONLY_STATE_CONDITIONS_MET",insufficient,checkedSignedFeeZero:true};
+}
+async function historicalRpc(url,method,params){
+ if(!["eth_chainId","eth_getBlockByNumber","eth_call"].includes(method))throw Error("method forbidden");
+ const j=await request(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})});
+ if(j.id!==1||j.error||j.result==null)throw Error("RPC result unavailable");
+ return j.result;
+}
+async function auditArbitrumState(selection,block){
+ if(!selection.top)return {status:"NO_WITNESS"};
+ if(!Number.isSafeInteger(block)||block<1)return {status:"UNKNOWN",reason:"missing block"};
+ const tag="0x"+block.toString(16),errors=[];
+ for(const url of ["https://arb1.arbitrum.io/rpc","https://arbitrum-one-rpc.publicnode.com"]){
+  try{
+   const rpc=(m,p)=>historicalRpc(url,m,p),call=(to,data)=>rpc("eth_call",[{to,data},tag]);
+   if(await rpc("eth_chainId",[])!=="0xa4b1")throw Error("wrong chain");
+   const b=await rpc("eth_getBlockByNumber",[tag,false]);
+   if(typeof b.hash!=="string"||!/^0x[0-9a-f]{64}$/i.test(b.hash)||BigInt(b.number)!==BigInt(block)||!/^0x[0-9a-f]+$/i.test(b.timestamp))throw Error("bad historical block");
+   const timestamp=Number(BigInt(b.timestamp));if(!Number.isSafeInteger(timestamp))throw Error("bad timestamp");
+   const relayer=rpcAddress(await call(settlement,"0x9b552cc2"));
+   const legs=await Promise.all(selection.top.witness.legs.map(async({order:o,fill})=>{
+    const ownerWord=o.owner.slice(2).padStart(64,"0"),spenderWord=relayer.slice(2).padStart(64,"0");
+    const [balance,allowance,filled]=await Promise.all([call(o.a,"0x70a08231"+ownerWord),call(o.a,"0xdd62ed3e"+ownerWord+spenderWord),call(settlement,filledCalldata(o.id))]);
+    return stateVerdict(o,fill,rpcWord(balance),rpcWord(allowance),rpcWord(filled),timestamp);
+   }));
+   const after=await rpc("eth_getBlockByNumber",[tag,false]);if(after.hash!==b.hash)throw Error("block changed");
+   return {status:legs.some(l=>l.status==="STATE_CONDITION_NOT_MET")?"STATE_CONDITION_NOT_MET":"READ_ONLY_STATE_CONDITIONS_MET",block,blockHash:b.hash,source:url,legs,blockState:"END_OF_AUCTION_START_BLOCK_NOT_EXACT_AUCTION_STATE",signatureVerified:false,atomicSimulation:"NOT_PERFORMED",profit:null};
+  }catch(e){errors.push({source:url,reason:e.message});}
+ }
+ return {status:"UNKNOWN",errors,atomicSimulation:"NOT_PERFORMED",profit:null};
+}
 async function run([network,path,id]){
  const base="https://api.cow.fi/"+path+"/api/";
  try{
@@ -166,7 +213,7 @@ async function run([network,path,id]){
   const rows=[];
   for(let i=0;i<sample.length;i+=128){const batch=await request(base+"v1/orders/by_uids",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(sample.slice(i,i+128))});if(!Array.isArray(batch))throw Error("unexpected batch response");rows.push(...batch);}
   const selection={};const report=inspect(rows,sample,a.auction?.prices,selection);
-  return {network,auctionId:id,status:"HISTORICAL_SAMPLE",auctionOrderCount:new Set(a.auction.orders.map(x=>x.toLowerCase())).size,...report,topWitnessHistory:await auditTop(base,selection,a.auctionStartBlock),rateGraph:rateGraph(rows,sample)};
+  return {network,auctionId:id,status:"HISTORICAL_SAMPLE",auctionOrderCount:new Set(a.auction.orders.map(x=>x.toLowerCase())).size,...report,topWitnessHistory:await auditTop(base,selection,a.auctionStartBlock),historicalState:network==="Arbitrum"?await auditArbitrumState(selection,a.auctionStartBlock):{status:"NOT_REQUESTED"},rateGraph:rateGraph(rows,sample)};
  }catch(e){return {network,auctionId:id,status:"UNKNOWN",error:e.message};}
 }
 function selfTest(){
@@ -230,10 +277,19 @@ function selfTest(){
  assert.throws(()=>historicalCapacity(ho,50n,[...history,history[0]],10));
  assert.throws(()=>historicalCapacity(ho,50n,history,0));
  assert.throws(()=>historicalCapacity(ho,50n,[{...history[0],orderUid:id(2)},...history.slice(1)],10));
- console.log(JSON.stringify({passed:47,sharedPriceGridCases:checked}));
+ const stateOrder={id:"0x"+"1".repeat(104)+"00000064",s:100n};
+ assert.equal(filledCalldata(stateOrder.id).length,202);
+ assert.equal(rpcWord("0x"+word(23)),23n);
+ assert.equal(rpcAddress("0x"+token(4).slice(2).padStart(64,"0")),token(4));
+ assert.throws(()=>rpcWord("0x1"));
+ assert.equal(stateVerdict(stateOrder,50n,50n,50n,50n,100).status,"READ_ONLY_STATE_CONDITIONS_MET");
+ assert.deepEqual(stateVerdict(stateOrder,50n,49n,49n,51n,101).insufficient,["expired","balance","allowance","filled_amount"]);
+ assert.equal(stateVerdict(stateOrder,50n,100n,100n,101n,100).status,"STATE_CONDITION_NOT_MET");
+ assert.throws(()=>filledCalldata("bad"));
+ console.log(JSON.stringify({passed:55,sharedPriceGridCases:checked}));
 }
 async function main(){
  if(process.argv.includes("--self-test")){selfTest();return;}
- console.log(JSON.stringify({mode:"FIXED_HISTORICAL_ORIGINAL_LIMIT_DIAGNOSTIC",sampledAt:new Date().toISOString(),liveOrders:false,simulationPerformed:false,profitMeasured:false,limitations:["Top witness only: public indexed trade history, complete page under 1000 and matching current aggregate required. Auction-start-block capacity is an interval because same-block ordering is unknown. This is not proof of available funds or settlement eligibility.","Reference residuals are hypothetical values using the historical auction price marks, not receipts; values are not summed across overlapping pairs. A common reciprocal zero-fee sell benchmark is not the current directional fee-aware CoW protocol.","Sample of at most 512 sorted UID-spaced original order records per fixed historical auction, not representative of full order book","Original signed amounts do not reconstruct remaining quantities, balances, validity, fees or executable auction state","Compatible limits and positive residuals are mathematical diagnostics, not solver revenue; no execution eligibility established","Partial witnesses use rounded-up proportional minimum receipts and original caps, at least one actual partial fill, and bounded probes. No uniform clearing-price, remaining amount, fee or settlement verification; a missed witness is not proof of infeasibility." ,"Rate graph is an optimistic exact-ratio relaxation over original buy and sell limits, up to six edges. Positive closed walks can repeat edges and do not establish feasible settlements; no positive walk in a completed sample excludes only that relaxed sampled cycle class."],networks:await Promise.all(cases.map(run))},null,2));
+ console.log(JSON.stringify({mode:"FIXED_HISTORICAL_ORIGINAL_LIMIT_DIAGNOSTIC",sampledAt:new Date().toISOString(),liveOrders:false,simulationPerformed:false,profitMeasured:false,limitations:["Arbitrum historical state check uses public RPC, end-of-block state, balance, allowance to vaultRelayer and settlement filledAmount only; exact auction state, signatures, hooks, dynamic fees, and settlement are not established.","Top witness only: public indexed trade history, complete page under 1000 and matching current aggregate required. Auction-start-block capacity is an interval because same-block ordering is unknown. This is not proof of available funds or settlement eligibility.","Reference residuals are hypothetical values using the historical auction price marks, not receipts; values are not summed across overlapping pairs. A common reciprocal zero-fee sell benchmark is not the current directional fee-aware CoW protocol.","Sample of at most 512 sorted UID-spaced original order records per fixed historical auction, not representative of full order book","Original signed amounts do not reconstruct remaining quantities, balances, validity, fees or executable auction state","Compatible limits and positive residuals are mathematical diagnostics, not solver revenue; no execution eligibility established","Partial witnesses use rounded-up proportional minimum receipts and original caps, at least one actual partial fill, and bounded probes. No uniform clearing-price, remaining amount, fee or settlement verification; a missed witness is not proof of infeasibility." ,"Rate graph is an optimistic exact-ratio relaxation over original buy and sell limits, up to six edges. Positive closed walks can repeat edges and do not establish feasible settlements; no positive walk in a completed sample excludes only that relaxed sampled cycle class."],networks:await Promise.all(cases.map(run))},null,2));
 }
 main().catch(e=>{console.error(e.message);process.exitCode=1;});
