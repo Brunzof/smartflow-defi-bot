@@ -20,7 +20,7 @@ jobs:
           git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           mkdir -p omega evidence
-          for file in scanner valuation dashboard census cow-census economics; do git show "FETCH_HEAD:omega/$file.cjs" > "omega/$file.cjs"; done
+          for file in scanner valuation dashboard census cow-census economics receipt-audit; do git show "FETCH_HEAD:omega/$file.cjs" > "omega/$file.cjs"; done
       - name: Verify standalone modules
         run: |
           node --version
@@ -30,6 +30,7 @@ jobs:
           node omega/census.cjs --self-test
           node omega/cow-census.cjs --self-test
           node omega/economics.cjs --self-test
+          node omega/receipt-audit.cjs --self-test
       - name: Collect three bounded live snapshots
         run: |
           for i in 1 2 3; do
@@ -49,6 +50,11 @@ jobs:
           node omega/cow-census.cjs > evidence/cow-census.json
           node -e 'const r=require("./evidence/cow-census.json");for(const n of r.networks)console.log(JSON.stringify(n));'
           node -e 'const r=require("./evidence/cow-census.json");console.log("## Historical CoW competitions (not live orders or profit)");for(const n of r.networks)console.log("- "+n.network+": "+n.status+", auction orders "+(n.uniqueAuctionOrders??"unknown")+", known solvers "+(n.uniqueKnownSolvers??"unknown"));' >> "$GITHUB_STEP_SUMMARY"
+      - name: Audit historical CoW settlement receipts
+        run: |
+          node omega/receipt-audit.cjs evidence/cow-census.json > evidence/receipt-audit.json
+          node -e 'const r=require("./evidence/receipt-audit.json");for(const n of r.networks)console.log(JSON.stringify(n));'
+          node -e 'const r=require("./evidence/receipt-audit.json");console.log("## Historical receipt audit (not replay or profit)");for(const n of r.networks)console.log("- "+n.network+": "+n.status+", observed settlement receipts "+n.receipts.filter(x=>x.status==="SETTLEMENT_EVENT_OBSERVED").length);' >> "$GITHUB_STEP_SUMMARY"
       - name: Economic evidence gate
         run: |
           node omega/economics.cjs evidence/census.json evidence/cow-census.json evidence/report-*.json > evidence/economics.json
@@ -73,6 +79,7 @@ jobs:
             evidence/census.json
             evidence/cow-census.json
             evidence/economics.json
+            evidence/receipt-audit.json
           if-no-files-found: warn
           retention-days: 3
   evm-lab:
