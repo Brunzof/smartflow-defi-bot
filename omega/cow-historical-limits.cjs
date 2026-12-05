@@ -11,9 +11,34 @@ function pick(ids,limit=128){
  const n=Math.min(unique.length,limit);
  return Array.from({length:n},(_,i)=>unique[Math.floor(i*unique.length/n)]);
 }
+// Original-amount upper bounds only; not remaining balances or uniform clearing prices.
+const ceilDiv=(a,b)=>(a+b-1n)/b;
+function partialWitness(x,y){
+ if(!x.partial&&!y.partial)return null;
+ if(x.s*y.s<x.bq*y.bq)return null;
+ function direction(a,b){
+  const cap=b.s*a.s/a.bq;
+  const max=a.partial?(cap<a.s?cap:a.s):a.s;
+  // Deterministic bounded probes; a negative result is not a proof of impossibility.
+  const probes=new Set([max]);
+  if(a.partial){for(let k=1n;k<=16n;k++)probes.add(max*k/16n);}
+  for(const p of probes){
+   if(p<=0n||p>a.s||(!a.partial&&p!==a.s))continue;
+   const minQ=ceilDiv(p*a.bq,a.s);
+   const q=b.partial?minQ:b.s;
+   if(q<=0n||q>b.s||q<minQ)continue;
+   const minP=ceilDiv(q*b.bq,b.s);
+   if(p<minP||(p===minP&&q===minQ))continue;
+   if(p===a.s&&q===b.s)continue;
+   return {p,q,minP,minQ};
+  }
+  return null;
+ }
+ return direction(x,y)||direction(y,x);
+}
 function inspect(rows,requested){
  if(!Array.isArray(rows))throw Error("unexpected batch response");
- const allowed=new Set(requested),seen=new Set(),dupes=new Set(),valid=[],reject={};let errors=0;
+ const allowed=new Set(requested),seen=new Set(),dupes=new Set(),valid=[],partial=[],reject={};let errors=0;
  const no=k=>{reject[k]=(reject[k]||0)+1;};
  for(const item of rows){const o=item?.order;if(o&&uid(o.uid)){const id=o.uid.toLowerCase();if(seen.has(id))dupes.add(id);seen.add(id);}}
  seen.clear();
@@ -22,10 +47,12 @@ function inspect(rows,requested){
   if(!uid(o.uid)||!allowed.has(o.uid.toLowerCase())){no("unexpected_uid");continue;}
   const id=o.uid.toLowerCase();
   if(seen.has(id)||dupes.has(id)){no("duplicate_uid");seen.add(id);continue;}seen.add(id);
-  if(o.kind!=="sell"||o.partiallyFillable!==false||o.isLiquidityOrder!==false||o.feeAmount!=="0"||o.sellTokenBalance!=="erc20"||o.buyTokenBalance!=="erc20"){no("unsupported_order_terms");continue;}
+  if(o.kind!=="sell"||typeof o.partiallyFillable!=="boolean"||o.isLiquidityOrder!==false||o.feeAmount!=="0"||o.sellTokenBalance!=="erc20"||o.buyTokenBalance!=="erc20"){no("unsupported_order_terms");continue;}
   if(!addr(o.sellToken)||!addr(o.buyToken)||!addr(o.owner)||!qty(o.sellAmount)||!qty(o.buyAmount)){no("invalid_asset_or_amount");continue;}
   const a=o.sellToken.toLowerCase(),b=o.buyToken.toLowerCase();if(a===b){no("same_asset");continue;}
-  valid.push({a,b,s:BigInt(o.sellAmount),bq:BigInt(o.buyAmount),owner:o.owner.toLowerCase()});
+  const record={a,b,s:BigInt(o.sellAmount),bq:BigInt(o.buyAmount),owner:o.owner.toLowerCase(),partial:o.partiallyFillable};
+  partial.push(record);
+  if(record.partial)no("partial_order_excluded_from_full_baseline");else valid.push(record);
  }
  let reciprocal=0,limitCompatible=0,fullAmountNonnegative=0,positiveResidual=0;
  for(let i=0;i<valid.length;i++)for(let j=i+1;j<valid.length;j++){
@@ -35,7 +62,13 @@ function inspect(rows,requested){
   if(x.s*y.s>=x.bq*y.bq)limitCompatible++;
   if(x.s>=y.bq&&y.s>=x.bq){fullAmountNonnegative++;if(x.s>y.bq||y.s>x.bq)positiveResidual++;}
  }
- return {requested:requested.length,returned:rows.length,matchedUnique:seen.size,missing:requested.length-seen.size,reportedErrors:errors,eligibleOriginalOrders:valid.length,rejected:reject,reciprocalPairs:reciprocal,limitCompatiblePairs:limitCompatible,fullAmountNonnegativePairs:fullAmountNonnegative,positiveOriginalAmountResidualPairs:positiveResidual};
+ let partialReciprocalPairs=0,partialLimitCompatiblePairs=0,partialPositiveWitnessPairs=0;
+ for(let i=0;i<partial.length;i++)for(let j=i+1;j<partial.length;j++){
+  const x=partial[i],y=partial[j];if(x.a!==y.b||x.b!==y.a||x.owner===y.owner||(!x.partial&&!y.partial))continue;
+  partialReciprocalPairs++;if(x.s*y.s>=x.bq*y.bq)partialLimitCompatiblePairs++;
+  if(partialWitness(x,y))partialPositiveWitnessPairs++;
+ }
+ return {eligibleIncludingPartial:partial.length,partialReciprocalPairs,partialLimitCompatiblePairs,partialPositiveWitnessPairs,requested:requested.length,returned:rows.length,matchedUnique:seen.size,missing:requested.length-seen.size,reportedErrors:errors,eligibleOriginalOrders:valid.length,rejected:reject,reciprocalPairs:reciprocal,limitCompatiblePairs:limitCompatible,fullAmountNonnegativePairs:fullAmountNonnegative,positiveOriginalAmountResidualPairs:positiveResidual};
 }
 async function request(url,options={}){
  const r=await fetch(url,{...options,redirect:"error",signal:AbortSignal.timeout(20000),headers:{accept:"application/json",...(options.headers??{})}});
@@ -70,10 +103,20 @@ function selfTest(){
  assert.equal(evaluate([a,{...b,feeAmount:"1"}]).eligibleOriginalOrders,1);
  assert.throws(()=>pick(["bad"]));
  assert.throws(()=>inspect({},req));
- console.log(JSON.stringify({passed:12}));
+ const p={s:100n,bq:80n,partial:false},q={s:200n,bq:150n,partial:true};
+ assert.ok(partialWitness(p,q));
+ assert.equal(partialWitness(p,{...q,partial:false}),null);
+ assert.equal(partialWitness(p,{...q,bq:300n}),null);
+ assert.equal(partialWitness({s:100n,bq:100n,partial:true},{s:100n,bq:100n,partial:true}),null);
+ assert.ok(partialWitness({s:100n,bq:80n,partial:true},{s:200n,bq:150n,partial:false})===null);
+ const z=evaluate([a,{...b,partiallyFillable:true,sellAmount:"200",buyAmount:"180"}]);
+ assert.equal(z.eligibleIncludingPartial,2);
+ assert.equal(z.partialReciprocalPairs,1);
+ assert.equal(z.partialPositiveWitnessPairs,1);
+ console.log(JSON.stringify({passed:20}));
 }
 async function main(){
  if(process.argv.includes("--self-test")){selfTest();return;}
- console.log(JSON.stringify({mode:"FIXED_HISTORICAL_ORIGINAL_LIMIT_DIAGNOSTIC",sampledAt:new Date().toISOString(),liveOrders:false,simulationPerformed:false,profitMeasured:false,limitations:["Sample of at most 128 sorted UID-spaced original order records per fixed historical auction, not representative of full order book","Original signed amounts do not reconstruct remaining quantities, balances, validity, fees or executable auction state","Compatible limits and positive residuals are mathematical diagnostics, not solver revenue; no execution eligibility established"],networks:await Promise.all(cases.map(run))},null,2));
+ console.log(JSON.stringify({mode:"FIXED_HISTORICAL_ORIGINAL_LIMIT_DIAGNOSTIC",sampledAt:new Date().toISOString(),liveOrders:false,simulationPerformed:false,profitMeasured:false,limitations:["Sample of at most 128 sorted UID-spaced original order records per fixed historical auction, not representative of full order book","Original signed amounts do not reconstruct remaining quantities, balances, validity, fees or executable auction state","Compatible limits and positive residuals are mathematical diagnostics, not solver revenue; no execution eligibility established","Partial witnesses use rounded-up proportional minimum receipts and original caps, at least one actual partial fill, and bounded probes. No uniform clearing-price, remaining amount, fee or settlement verification; a missed witness is not proof of infeasibility."],networks:await Promise.all(cases.map(run))},null,2));
 }
 main().catch(e=>{console.error(e.message);process.exitCode=1;});
