@@ -1,0 +1,26 @@
+name: SmartFlow read-only monitor
+on:
+  push:
+    branches: ['smartflow/read-only-monitor']
+    paths: ['smartflow_monitor/**', '.github/workflows/smartflow-readonly.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: smartflow-readonly-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  monitor:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Unit tests (no external packages)
+        run: python3 -m unittest discover -s smartflow_monitor -v
+      - name: Read public blockchain history
+        run: python3 smartflow_monitor/monitor.py --live-read
