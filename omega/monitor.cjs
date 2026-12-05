@@ -2,11 +2,13 @@
 // Bounded public-market polling. No wallet, signing, order submissions or broadcasts.
 const assert=require("node:assert/strict");
 const {scan}=require("./scanner.cjs");
+const {explore}=require("./extended-cycles.cjs");
 const {setTimeout:sleep}=require("node:timers/promises");
 const SOURCE="https://api.uniswap.org/v2/orders?orderStatus=open&chainId=1&orderType=Dutch_V2&limit=50";
 function sample(rows,now){
  const scans=["conservative","decay_end"].map(s=>scan(rows,s,now));
- return {status:"OK",at:new Date(now*1000).toISOString(),received:rows.length,accepted:scans[0].accepted,orderHashes:[...new Set(rows.filter(r=>typeof r?.orderHash==="string"&&/^0x[0-9a-f]{64}$/i.test(r.orderHash)).map(r=>r.orderHash.toLowerCase()))],scans:scans.map(s=>({scenario:s.scenario,examined:s.examined,rejected:s.rejected,candidateCount:s.candidateCount,displayedGroups:s.candidates.map(c=>c.orders.slice().sort().join(":"))}))};
+ const extended=["conservative","decay_end"].map(s=>explore(rows,now,s));
+ return {status:"OK",at:new Date(now*1000).toISOString(),received:rows.length,accepted:scans[0].accepted,extended,orderHashes:[...new Set(rows.filter(r=>typeof r?.orderHash==="string"&&/^0x[0-9a-f]{64}$/i.test(r.orderHash)).map(r=>r.orderHash.toLowerCase()))],scans:scans.map(s=>({scenario:s.scenario,examined:s.examined,rejected:s.rejected,candidateCount:s.candidateCount,displayedGroups:s.candidates.map(c=>c.orders.slice().sort().join(":"))}))};
 }
 function aggregate(samples){
  const good=samples.filter(s=>s.status==="OK"),orders=new Set(),groups=new Set();let observed=0,accepted=0,conservative=0,truncated=0;
@@ -18,7 +20,9 @@ function aggregate(samples){
    for(const g of x.displayedGroups)groups.add(g);
   }
  }
- return {mode:"BOUNDED_PUBLIC_PAPER_MONITOR",source:SOURCE,startedAt:samples[0]?.at??null,finishedAt:samples.at(-1)?.at??null,attempted:samples.length,successful:good.length,failed:samples.length-good.length,health:good.length===samples.length&&good.length>0?"OK":good.length?"DEGRADED":"UNAVAILABLE",orderObservations:observed,distinctObservedOrderHashes:orders.size,acceptedObservations:accepted,conservativeCandidateObservations:conservative,distinctDisplayedGroups:groups.size,truncatedScenarioSamples:truncated,atomicSimulation:"NOT_PERFORMED",profitMeasured:false,realizedProfit:null,expectedDailyProfit:null,samples:samples.map(({orderHashes,scans,...s})=>({...s,scans:scans?.map(({displayedGroups,...x})=>x)})),limitations:["Counts reflect sampled observations only; orders can repeat or be missed between polls","No claim of uninterrupted monitoring","No signature, atomic settlement or economic profit verification"]};
+ const extendedGroups=new Set();let extendedStructural=0,extendedTruncated=0;
+ for(const s of good)for(const e of s.extended??[]){extendedStructural+=e.structuralCycles;if(e.truncated)extendedTruncated++;for(const g of e.displayedGroups)extendedGroups.add(g);}
+ return {extendedStructuralCycleObservations:extendedStructural,extendedDistinctDisplayedGroups:extendedGroups.size,extendedTruncatedScenarioSamples:extendedTruncated,mode:"BOUNDED_PUBLIC_PAPER_MONITOR",source:SOURCE,startedAt:samples[0]?.at??null,finishedAt:samples.at(-1)?.at??null,attempted:samples.length,successful:good.length,failed:samples.length-good.length,health:good.length===samples.length&&good.length>0?"OK":good.length?"DEGRADED":"UNAVAILABLE",orderObservations:observed,distinctObservedOrderHashes:orders.size,acceptedObservations:accepted,conservativeCandidateObservations:conservative,distinctDisplayedGroups:groups.size,truncatedScenarioSamples:truncated,atomicSimulation:"NOT_PERFORMED",profitMeasured:false,realizedProfit:null,expectedDailyProfit:null,samples:samples.map(({orderHashes,scans,extended,...s})=>({...s,extended:extended?.map(({displayedGroups,...e})=>e),scans:scans?.map(({displayedGroups,...x})=>x)})),limitations:["Counts reflect sampled observations only; orders can repeat or be missed between polls","No claim of uninterrupted monitoring","No signature, atomic settlement or economic profit verification","Extended exploration is limited to simple four-to-six-order cycles with a fixed search budget"]};
 }
 async function live(){
  const samples=[];
