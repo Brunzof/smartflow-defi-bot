@@ -75,3 +75,36 @@ jobs:
             evidence/economics.json
           if-no-files-found: warn
           retention-days: 3
+  evm-lab:
+    name: Synthetic EVM atomicity laboratory
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Fetch exact synthetic laboratory source
+        run: |
+          git init -q
+          git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/omega-lab/test" "$RUNNER_TEMP/omega-lab/src"
+          git show FETCH_HEAD:omega/evm/NettingLab.t.sol > "$RUNNER_TEMP/omega-lab/test/NettingLab.t.sol"
+          printf '[profile.default]\nsolc_version = "0.8.28"\nsrc = "src"\ntest = "test"\n[profile.default.fuzz]\nruns = 256\n' > "$RUNNER_TEMP/omega-lab/foundry.toml"
+      - name: Install checksum-pinned Foundry release
+        run: |
+          mkdir -p "$RUNNER_TEMP/omega-tools"
+          curl --fail --silent --show-error --location --max-time 120 https://github.com/foundry-rs/foundry/releases/download/v1.4.4/foundry_v1.4.4_linux_amd64.tar.gz -o "$RUNNER_TEMP/foundry.tar.gz"
+          echo "22ba110a40e4de7791b007b08284e7b038c6bd4ce141b7ac34b5accec04f71a4  $RUNNER_TEMP/foundry.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/foundry.tar.gz" -C "$RUNNER_TEMP/omega-tools" forge
+          "$RUNNER_TEMP/omega-tools/forge" --version
+      - name: Run local EVM tests only
+        run: |
+          set -o pipefail
+          cd "$RUNNER_TEMP/omega-lab"
+          "$RUNNER_TEMP/omega-tools/forge" test -vv --fuzz-seed 12345 | tee "$RUNNER_TEMP/omega-evm-evidence.txt"
+      - name: Retain synthetic EVM evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: omega-synthetic-evm-evidence
+          path: ${{ runner.temp }}/omega-evm-evidence.txt
+          if-no-files-found: warn
+          retention-days: 3
