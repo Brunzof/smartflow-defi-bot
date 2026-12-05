@@ -126,7 +126,7 @@ function inspect(rows,requested,prices={},privateSelection=null){
  return {referenceResidual:valueSummary(values,unpriced),eligibleIncludingPartial:partial.length,partialReciprocalPairs,partialLimitCompatiblePairs,partialPositiveWitnessPairs,requested:requested.length,returned:rows.length,matchedUnique:seen.size,missing:requested.length-seen.size,reportedErrors:errors,eligibleOriginalOrders:valid.length,rejected:reject,reciprocalPairs:reciprocal,limitCompatiblePairs:limitCompatible,fullAmountNonnegativePairs:fullAmountNonnegative,positiveOriginalAmountResidualPairs:positiveResidual};
 }
 async function request(url,options={}){
- const r=await fetch(url,{...options,redirect:"error",signal:AbortSignal.timeout(20000),headers:{accept:"application/json",...(options.headers??{})}});
+ const r=await fetch(url,{...options,redirect:"error",signal:options.signal??AbortSignal.timeout(20000),headers:{accept:"application/json",...(options.headers??{})}});
  if(!r.ok)throw Error("HTTP "+r.status);return r.json();
 }
 // Hindsight trade history: reconstruct an API-reported interval at auction start.
@@ -175,7 +175,7 @@ function stateVerdict(o,fill,balance,allowance,filled,timestamp){
 }
 async function historicalRpc(url,method,params){
  if(!["eth_chainId","eth_getBlockByNumber","eth_call"].includes(method))throw Error("method forbidden");
- const j=await request(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})});
+ const j=await request(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params}),signal:AbortSignal.timeout(8000)});
  if(j.id!==1||j.error||j.result==null)throw Error("RPC result unavailable");
  return j.result;
 }
@@ -278,7 +278,7 @@ function selfTest(){
  assert.throws(()=>historicalCapacity(ho,50n,history,0));
  assert.throws(()=>historicalCapacity(ho,50n,[{...history[0],orderUid:id(2)},...history.slice(1)],10));
  const stateOrder={id:"0x"+"1".repeat(104)+"00000064",s:100n};
- assert.equal(filledCalldata(stateOrder.id).length,202);
+ assert.equal(filledCalldata(stateOrder.id).length,266);
  assert.equal(rpcWord("0x"+word(23)),23n);
  assert.equal(rpcAddress("0x"+token(4).slice(2).padStart(64,"0")),token(4));
  assert.throws(()=>rpcWord("0x1"));
