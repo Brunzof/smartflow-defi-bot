@@ -19,4 +19,16 @@ Legacy claimer.js calls SendClaims and CollectRewards and logs a partial Alchemy
 Public standard Linux runner, read-only contents permission, anonymous fetch of the exact triggering commit and extraction of only monitor.py and test_monitor.py, no submodule checkout, no credentials or dependencies, eight-minute timeout. A push to this development branch is the first proposed CI event. Fork Actions may require owner enablement. Schedule/dispatch require the workflow on the default branch. Do not merge until owner review. No billing changes or paid infrastructure. No actual reward collection or wallet linkage is authorized.
 
 ## Cloud pilot and v0.2
-Run 47471774951 failed at legacy submodule checkout; run 47471836970 fixed checkout and passed 23 tests, observed Optimism and Gnosis with zero claims in their sampled 120-block ranges, and returned exit 2 for unavailable Base. See https://github.com/Brunzof/smartflow-defi-bot/actions/runs/47471836970 . V0.2 adds fixed PublicNode fallback endpoints, per-method error reporting and bounded 5000-block scans in contiguous 500-block chunks. This is still a historical sample, not a profit or opportunity discovery engine. No schedule enabled on main, no financial transactions. PublicNode sources: https://base.publicnode.com/ ; https://optimism.publicnode.com/ ; https://gnosis.publicnode.com/ . New tests require cloud verification.
+Run 47471774951 failed at legacy submodule checkout; run 47471836970 fixed checkout and passed 23 tests, observed Optimism and Gnosis with zero claims in their sampled 120-block ranges, and returned exit 2 for unavailable Base. See https://github.com/Brunzof/smartflow-defi-bot/actions/runs/47471836970 . V0.2 adds fixed PublicNode fallback endpoints, per-method error reporting and bounded 5000-block scans in contiguous 500-block chunks. This is still a historical sample, not a profit or opportunity discovery engine. No schedule enabled on main, no financial transactions. PublicNode sources: https://base.publicnode.com/ ; https://optimism.publicnode.com/ ; https://gnosis.publicnode.com/ . Cloud verification succeeded; see the acceptance record below.
+
+## Cloud acceptance record — 2026-12-05 UTC
+Tested code commit: ad76aa24b4741c2fe51f49f317ea3a7f57f45409
+Run: https://github.com/Brunzof/smartflow-defi-bot/actions/runs/47471973448
+Job: 145522441224. Conclusion: success. 29/29 mocked unit tests passed and live-read step exited 0. No transaction submission or wallet configuration. Main verified unchanged at 477fe6929c8adfa9b70ff237c7c2299cd186bd0b.
+Observed snapshot, 03:12:58 UTC:
+- Base: blocks 66245004–66250003, 0 claim events. Primary RPC HTTP 429 on eth_getLogs; whole snapshot succeeded with PublicNode.
+- Optimism: blocks 160415790–160420789, 0 claim events.
+- Gnosis: blocks 49620207–49625206, 0 claim events.
+- Total sampled blocks: 15000; 0 observed claims, 0 receipts. This verifies connectivity and empty-result handling only, not live nonempty receipt decoding. Does not imply zero activity outside these windows or no opportunities.
+- Synthetic paper example 500 -> 531.2 USDT_ASSUMED is not a realized profit or a live backtest.
+Next: validate event ABI and deployments, sample a longer historical period with bounded requests and timestamps, validate nonempty receipts, include fee and pricing completeness, then develop prospective read-only opportunity detection. Continuous schedule not active; default branch remains untouched. Documentation-only update after tested commit.
