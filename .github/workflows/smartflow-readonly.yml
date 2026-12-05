@@ -17,9 +17,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
+      - name: Fetch only the two monitor files at the triggering commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Public repository; no authentication, checkout or submodule execution.
+          git init --bare "$RUNNER_TEMP/smartflow.git"
+          git --git-dir="$RUNNER_TEMP/smartflow.git" -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
+          test "$(git --git-dir="$RUNNER_TEMP/smartflow.git" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir -p smartflow_monitor
+          for file in monitor.py test_monitor.py; do
+            git --git-dir="$RUNNER_TEMP/smartflow.git" show "$GITHUB_SHA:smartflow_monitor/$file" > "smartflow_monitor/$file"
+          done
       - name: Unit tests (no external packages)
         run: python3 -m unittest discover -s smartflow_monitor -v
       - name: Read public blockchain history
