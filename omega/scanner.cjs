@@ -1,5 +1,34 @@
 "use strict";
 // SMARTFLOW Omega: research-only, no signing, no transaction submission.
+// Partial ABI header inspection only; not signature or full ABI validation.
+function orderWindow(row,now){
+ try{
+   const hex=row.encodedOrder;
+   if(typeof hex!=="string"||!/^0x[0-9a-f]+$/i.test(hex)||hex.length>131074||(hex.length-2)%64!==0)return {reason:"invalid_encoded_order"};
+   const size=(hex.length-2)/2;
+   const word=offset=>{if(!Number.isSafeInteger(offset)||offset<0||offset%32||offset+32>size)throw Error("offset");return hex.slice(2+2*offset,66+2*offset).toLowerCase();};
+   const num=offset=>{const n=BigInt("0x"+word(offset));if(n>BigInt(Number.MAX_SAFE_INTEGER))throw Error("range");return Number(n);};
+   const address=offset=>{const w=word(offset);if(!/^0{24}[0-9a-f]{40}$/.test(w))throw Error("address");return "0x"+w.slice(24);};
+   const root=num(0);if(root!==32)return {reason:"unexpected_abi_root"};
+   const info=root+num(root);
+   if(info<root+256||info+192>size)return {reason:"unexpected_info_offset"};
+   const reactor=address(info),maker=address(info+32),deadline=num(info+96),validation=address(info+128);
+   if(reactor!=="0x00000011f84b9aa48e5f8aa8b9897600006289be"||maker!==String(row.swapper).toLowerCase())return {reason:"reactor_or_maker_mismatch"};
+   if(validation!=="0x"+"0".repeat(40))return {reason:"custom_validation_unsupported"};
+   const c=row.cosignerData;
+   if(!c||!Number.isSafeInteger(c.decayStartTime)||!Number.isSafeInteger(c.decayEndTime)||c.decayEndTime<c.decayStartTime||deadline<c.decayEndTime)return {reason:"invalid_time_window"};
+   if(deadline<=now)return {reason:"expired_order"};
+   // Exclude the exclusive interval entirely, including the boundary second.
+   const publicFrom=c.decayStartTime+1;
+   if(publicFrom>deadline)return {reason:"empty_public_window"};
+   return {deadline,publicFrom,reactor};
+ }catch{return {reason:"invalid_encoded_header"};}
+}
+function commonWindow(group,scenario,now){
+ const start=Math.max(now,...group.map(o=>scenario==="decay_end"?Math.max(o.end,o.window.publicFrom):o.window.publicFrom));
+ const end=Math.min(...group.map(o=>o.window.deadline));
+ return start<=end?{start,end,seconds:end-start,status:"UNVERIFIED_TIME_WINDOW"}:null;
+}
 function normalize(row, scenario, reject=()=>{}) {
   const no=reason=>{reject(reason);return null;};
   const addr = x => typeof x === "string" && /^0x[0-9a-f]{40}$/i.test(x) && !/^0x0{40}$/i.test(x) && !/^0xe{40}$/i.test(x) ? x.toLowerCase() : null;
@@ -26,7 +55,7 @@ function normalize(row, scenario, reject=()=>{}) {
     return {id:row.orderHash.toLowerCase(),maker:addr(row.swapper),end:c.decayEndTime,changes};
   } catch {return no("invalid_amount_or_override");}
 }
-function scan(rows,scenario) {
+function scan(rows,scenario,now=null) {
   if(!["conservative","decay_end"].includes(scenario)) throw Error("scenario");
   if(!Array.isArray(rows)||rows.length>50) throw Error("unexpected order page");
   const counts=new Map();
@@ -36,7 +65,9 @@ function scan(rows,scenario) {
   const orders=[];
   for(const r of rows){
     if(counts.get(String(r?.orderHash).toLowerCase())!==1){reject("duplicate_hash");continue;}
-    const o=normalize(r,scenario,reject);if(o)orders.push(o);
+    const o=normalize(r,scenario,reject);if(!o)continue;
+    if(now!==null){const w=orderWindow(r,now);if(w.reason){reject(w.reason);continue;}o.window=w;}
+    orders.push(o);
   }
   const candidates=[];let examined=0, candidateCount=0;
   function check(group){
@@ -48,7 +79,9 @@ function scan(rows,scenario) {
     // Require one connected group of mutually related orders.
     const reachable=new Set([0]);for(let p=0;p<group.length;p++)for(let a=0;a<group.length;a++)if(reachable.has(a))for(let b=0;b<group.length;b++)if([...group[a].changes].some(([t,n])=>n*(group[b].changes.get(t)||0n)<0n))reachable.add(b);
     if(reachable.size!==group.length || [...net.values()].some(n=>n<0n) || ![...net.values()].some(n=>n>0n))return;
-    candidateCount++;if(candidates.length<100)candidates.push({orders:group.map(o=>o.id),notBeforeDecayEnd:Math.max(...group.map(o=>o.end)),grossResidualRaw:Object.fromEntries([...net].filter(([,n])=>n>0n).map(([t,n])=>[t,n.toString()])),status:"UNVERIFIED_MATH_ONLY"});
+    const window=now===null?null:commonWindow(group,scenario,now);
+    if(now!==null&&!window)return;
+    candidateCount++;if(candidates.length<100)candidates.push({window,orders:group.map(o=>o.id),notBeforeDecayEnd:Math.max(...group.map(o=>o.end)),grossResidualRaw:Object.fromEntries([...net].filter(([,n])=>n>0n).map(([t,n])=>[t,n.toString()])),status:"UNVERIFIED_MATH_ONLY"});
   }
   for(let i=0;i<orders.length;i++)for(let j=i+1;j<orders.length;j++){check([orders[i],orders[j]]);for(let k=j+1;k<orders.length;k++)check([orders[i],orders[j],orders[k]]);}
   return {scenario,received:rows.length,accepted:orders.length,examined,rejected,candidateCount,candidates,displayCap:100,realizedProfit:null,netProfit:null};
@@ -79,6 +112,18 @@ function selfTest(){
  eq(scan([a,b,c,c],"conservative").rejected.duplicate_hash,2);
  eq(scan([a,b,c],"conservative").candidateCount,1);
  eq(scan([null],"conservative").rejected.unsupported_type,1);
+ const word=n=>BigInt(n).toString(16).padStart(64,"0");
+ const reactor="00000011f84b9aa48e5f8aa8b9897600006289be";
+ const encoded=(maker,deadline)=>"0x"+[word(32),word(256),...Array(7).fill(word(0)),reactor.padStart(64,"0"),maker.slice(2).padStart(64,"0"),word(1),word(deadline),word(0),word(192),word(0)].join("");
+ const live=(r,deadline=250)=>({...r,encodedOrder:encoded(r.swapper,deadline)});
+ eq(orderWindow(live(a),150).deadline,250);
+ eq(orderWindow(live(a),250).reason,"expired_order");
+ eq(orderWindow(live(a,199),150).reason,"invalid_time_window");
+ eq(orderWindow({...live(a),swapper:b.swapper},150).reason,"reactor_or_maker_mismatch");
+ eq(orderWindow({...a,encodedOrder:"0x00"},150).reason,"invalid_encoded_order");
+ eq(scan([live(a),live(b),live(c)],"decay_end",150).candidates[0].window.start,200);
+ eq(scan([live(a,200),live(b),live({...c,cosignerData:{decayStartTime:201,decayEndTime:220}})],"decay_end",150).candidateCount,0);
+ eq(scan([a,b,c],"conservative",150).accepted,0);
  return {passed:count};
 }
 const URL="https://api.uniswap.org/v2/orders?orderStatus=open&chainId=1&orderType=Dutch_V2&limit=50";
@@ -87,7 +132,8 @@ async function main(){
  const response=await fetch(URL,{method:"GET",redirect:"error",signal:AbortSignal.timeout(15000),headers:{accept:"application/json"}});
  if(!response.ok)throw Error("HTTP "+response.status);
  const data=await response.json();if(!Array.isArray(data.orders))throw Error("Unexpected API schema");
- console.log(JSON.stringify({mode:"PAPER_RESEARCH_ONLY",source:URL,retrievedAt:new Date().toISOString(),feeEstimate:null,atomicSimulation:"NOT_PERFORMED",scans:[scan(data.orders,"conservative"),scan(data.orders,"decay_end")]},null,2));
+ const now=Math.floor(Date.now()/1000);
+ console.log(JSON.stringify({mode:"PAPER_RESEARCH_ONLY",source:URL,retrievedAt:new Date().toISOString(),feeEstimate:null,atomicSimulation:"NOT_PERFORMED",scans:[scan(data.orders,"conservative",now),scan(data.orders,"decay_end",now)]},null,2));
 }
 if(require.main===module)main().catch(e=>{console.error("SCAN_FAILED:",e.message);process.exitCode=1;});
-module.exports={normalize,scan,selfTest};
+module.exports={normalize,scan,selfTest,orderWindow,commonWindow};
