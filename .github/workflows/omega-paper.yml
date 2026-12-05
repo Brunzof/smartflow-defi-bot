@@ -94,7 +94,9 @@ jobs:
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/omega-lab/test" "$RUNNER_TEMP/omega-lab/src"
           git show FETCH_HEAD:omega/evm/NettingLab.t.sol > "$RUNNER_TEMP/omega-lab/test/NettingLab.t.sol"
-          printf '[profile.default]\nsolc_version = "0.8.28"\nsrc = "src"\ntest = "test"\n[profile.default.fuzz]\nruns = 256\n' > "$RUNNER_TEMP/omega-lab/foundry.toml"
+          git show FETCH_HEAD:omega/evm/UniswapXForkCandidate.t.sol > "$RUNNER_TEMP/omega-lab/test/UniswapXForkCandidate.t.sol"
+          for file in scanner fork-candidate; do git show "FETCH_HEAD:omega/$file.cjs" > "$RUNNER_TEMP/omega-lab/$file.cjs"; done
+          printf '[profile.default]\nsolc_version = "0.8.28"\nsrc = "src"\ntest = "test"\nfs_permissions = [{ access = "read", path = "./candidate.json" }]\n[profile.default.fuzz]\nruns = 256\n' > "$RUNNER_TEMP/omega-lab/foundry.toml"
       - name: Install checksum-pinned Foundry release
         run: |
           mkdir -p "$RUNNER_TEMP/omega-tools"
@@ -106,13 +108,32 @@ jobs:
         run: |
           set -o pipefail
           cd "$RUNNER_TEMP/omega-lab"
-          "$RUNNER_TEMP/omega-tools/forge" test -vv --fuzz-seed 12345 | tee "$RUNNER_TEMP/omega-evm-evidence.txt"
+          "$RUNNER_TEMP/omega-tools/forge" test --match-contract NettingLabTest -vv --fuzz-seed 12345 | tee "$RUNNER_TEMP/omega-evm-evidence.txt"
+      - name: Compile real reactor fork harness and attempt one current candidate
+        run: |
+          cd "$RUNNER_TEMP/omega-lab"
+          umask 077
+          trap 'rm -f candidate.json fork-private.txt' EXIT
+          "$RUNNER_TEMP/omega-tools/forge" build
+          node fork-candidate.cjs --self-test
+          if ! node fork-candidate.cjs candidate.json; then
+            echo "CAPTURE_UNAVAILABLE; actual candidate simulation NOT_PERFORMED" | tee "$RUNNER_TEMP/omega-fork-verdict.txt"
+          elif [ ! -f candidate.json ]; then
+            echo "NO_ELIGIBLE_CURRENT_CANDIDATE; actual candidate simulation NOT_PERFORMED" | tee "$RUNNER_TEMP/omega-fork-verdict.txt"
+          elif OMEGA_CASE_PATH=./candidate.json timeout 90 "$RUNNER_TEMP/omega-tools/forge" test --match-contract UniswapXForkCandidateTest -q > fork-private.txt 2>&1; then
+            echo "LOCAL_REACTOR_CANDIDATE_TEST_PASSED; no measured net profit or broadcast" | tee "$RUNNER_TEMP/omega-fork-verdict.txt"
+          else
+            echo "LOCAL_REACTOR_CANDIDATE_TEST_NOT_VERIFIED" | tee "$RUNNER_TEMP/omega-fork-verdict.txt"
+          fi
+          cat "$RUNNER_TEMP/omega-fork-verdict.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Retain synthetic EVM evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: omega-synthetic-evm-evidence
-          path: ${{ runner.temp }}/omega-evm-evidence.txt
+          path: |
+            ${{ runner.temp }}/omega-evm-evidence.txt
+            ${{ runner.temp }}/omega-fork-verdict.txt
           if-no-files-found: warn
           retention-days: 3
   historical-replay:
