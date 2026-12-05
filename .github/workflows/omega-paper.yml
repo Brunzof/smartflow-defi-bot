@@ -28,8 +28,8 @@ jobs:
       - name: Read public live orders
         run: |
           node omega/scanner.cjs > omega-report.json
-          node -e 'const r=require("./omega-report.json"); for(const s of r.scans) console.log(JSON.stringify({scenario:s.scenario,received:s.received,accepted:s.accepted,examined:s.examined,candidates:s.candidates.length,netProfit:s.netProfit}));'
-          node -e 'const r=require("./omega-report.json"); console.log("## Omega paper research — not realized profit"); for(const s of r.scans) console.log("- "+s.scenario+": "+s.received+" received, "+s.accepted+" accepted, "+s.examined+" combinations, "+s.candidates.length+" unverified candidates");' >> "$GITHUB_STEP_SUMMARY"
+          node -e 'const r=require("./omega-report.json"); for(const s of r.scans) console.log(JSON.stringify({scenario:s.scenario,received:s.received,accepted:s.accepted,examined:s.examined,candidates:s.candidateCount,rejected:s.rejected,netProfit:s.netProfit}));'
+          node -e 'const r=require("./omega-report.json"); console.log("## Omega paper research — not realized profit"); for(const s of r.scans) console.log("- "+s.scenario+": "+s.received+" received, "+s.accepted+" accepted, "+s.examined+" combinations, "+s.candidateCount+" unverified candidates; rejected: "+JSON.stringify(s.rejected));' >> "$GITHUB_STEP_SUMMARY"
       - name: Retain JSON evidence
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
