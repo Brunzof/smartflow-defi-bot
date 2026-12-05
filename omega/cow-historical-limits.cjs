@@ -17,16 +17,18 @@ function partialWitness(x,y){
  if(!x.partial&&!y.partial)return null;
  if(x.s*y.s<x.bq*y.bq)return null;
  function direction(a,b){
-  const cap=b.s*a.s/a.bq;
-  const max=a.partial?(cap<a.s?cap:a.s):a.s;
+  const ac=a.cap??a.s,bc=b.cap??b.s;
+  if(ac<=0n||bc<=0n||(!a.partial&&ac<a.s)||(!b.partial&&bc<b.s))return null;
+  const cap=bc*a.s/a.bq;
+  const max=a.partial?(cap<ac?cap:ac):a.s;
   // Deterministic bounded probes; a negative result is not a proof of impossibility.
   const probes=new Set([max]);
   if(a.partial){for(let k=1n;k<=16n;k++)probes.add(max*k/16n);}
   for(const p of probes){
-   if(p<=0n||p>a.s||(!a.partial&&p!==a.s))continue;
+   if(p<=0n||p>ac||p>a.s||(!a.partial&&p!==a.s))continue;
    const minQ=ceilDiv(p*a.bq,a.s);
    const q=b.partial?minQ:b.s;
-   if(q<=0n||q>b.s||q<minQ)continue;
+   if(q<=0n||q>bc||q>b.s||q<minQ)continue;
    const minP=ceilDiv(q*b.bq,b.s);
    if(p<minP||(p===minP&&q===minQ))continue;
    if(p===a.s&&q===b.s)continue;
@@ -183,6 +185,13 @@ function stateVerdict(o,fill,balance,allowance,filled,timestamp){
  if(filled>o.s||fill>o.s-filled)insufficient.push("filled_amount");
  return {status:insufficient.length?"STATE_CONDITION_NOT_MET":"READ_ONLY_STATE_CONDITIONS_MET",insufficient,checkedSignedFeeZero:true};
 }
+function availableCap(o,balance,allowance,filled,timestamp){
+ const expiry=Number.parseInt(o.id.slice(-8),16);
+ if(timestamp>expiry||filled>=o.s)return 0n;
+ const remaining=o.s-filled;
+ const cap=[balance,allowance,remaining].reduce((a,b)=>a<b?a:b);
+ return !o.partial&&cap<o.s?0n:cap;
+}
 async function historicalRpc(url,method,params){
  if(!["eth_chainId","eth_getBlockByNumber","eth_call"].includes(method))throw Error("method forbidden");
  const j=await request(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params}),signal:AbortSignal.timeout(8000)});
@@ -225,18 +234,23 @@ async function auditArbitrumState(selection,block,recentOnly=false){
     }
     const referenceResidualNativeAtoms=c.value.toString();
     try{
-     const legs=await Promise.all(c.witness.legs.map(async({order:o,fill})=>{
+     const states=await Promise.all(c.witness.legs.map(async({order:o,fill})=>{
       const ownerWord=o.owner.slice(2).padStart(64,"0"),spenderWord=relayer.slice(2).padStart(64,"0");
       const [balance,allowance,filled]=await Promise.all([cached(o.a,"0x70a08231"+ownerWord),cached(o.a,"0xdd62ed3e"+ownerWord+spenderWord),cached(settlement,filledCalldata(o.id))]);
-      return stateVerdict(o,fill,balance,allowance,filled,timestamp);
+      return {order:o,fill,balance,allowance,filled};
      }));
-     results.push({rank:i+1,referenceResidualNativeAtoms,status:legs.some(l=>l.status==="STATE_CONDITION_NOT_MET")?"STATE_CONDITION_NOT_MET":"READ_ONLY_STATE_CONDITIONS_MET",legs});
+     const legs=states.map(t=>stateVerdict(t.order,t.fill,t.balance,t.allowance,t.filled,timestamp));
+     const capped=states.map(t=>({...t.order,cap:availableCap(t.order,t.balance,t.allowance,t.filled,timestamp)}));
+     const resized=partialWitness(capped[0],capped[1]);
+     const resizedValue=resized?referenceValue(resized,selection.prices):null;
+     const resizedStatus=resized?"CAP_LIMITED_MATH_WITNESS":capped.some(o=>o.cap===0n)?"ZERO_AVAILABLE_CAPACITY":"NO_WITNESS_IN_BOUNDED_PROBES";
+     results.push({rank:i+1,referenceResidualNativeAtoms,status:legs.some(l=>l.status==="STATE_CONDITION_NOT_MET")?"STATE_CONDITION_NOT_MET":"READ_ONLY_STATE_CONDITIONS_MET",legs,capacityAdjusted:{status:resizedStatus,availableCapBps:capped.map(o=>(o.cap*10000n/o.s).toString()),referenceResidualNativeAtoms:resizedValue===null?null:resizedValue.toString(),settlementVerified:false,profit:null}});
     }catch(e){results.push({rank:i+1,referenceResidualNativeAtoms,status:"UNKNOWN",reason:e.message});}
    }
    if(results.every(r=>r.status==="UNKNOWN"))throw Error(results[0].reason);
    stage="block_consistency";const after=await rpc("eth_getBlockByNumber",[tag,false]);if(after.hash!==b.hash)throw Error("block changed");
    const counts={passed:results.filter(r=>r.status==="READ_ONLY_STATE_CONDITIONS_MET").length,rejected:results.filter(r=>r.status==="STATE_CONDITION_NOT_MET").length,unknown:results.filter(r=>!["READ_ONLY_STATE_CONDITIONS_MET","STATE_CONDITION_NOT_MET"].includes(r.status)).length};
-   return {status:results[0].status,block,blockHash:b.hash,source:url,freshness,legs:results[0].legs??[],shortlist:{limit:5,selected:candidates.length,...counts,uniqueStateCalls:cache.size,results,independentPairsOnly:true},blockState:"END_OF_AUCTION_START_BLOCK_NOT_EXACT_AUCTION_STATE",signatureVerified:false,atomicSimulation:"NOT_PERFORMED",profit:null};
+   return {status:results[0].status,block,blockHash:b.hash,source:url,freshness,legs:results[0].legs??[],shortlist:{limit:5,selected:candidates.length,...counts,uniqueStateCalls:cache.size,results,independentPairsOnly:true,capacityAdjustedWitnesses:results.filter(r=>r.capacityAdjusted?.status==="CAP_LIMITED_MATH_WITNESS").length},blockState:"END_OF_AUCTION_START_BLOCK_NOT_EXACT_AUCTION_STATE",signatureVerified:false,atomicSimulation:"NOT_PERFORMED",profit:null};
   }catch(e){errors.push({source:url,stage,reason:e.message});}
  }
  return {status:"UNKNOWN",errors,atomicSimulation:"NOT_PERFORMED",profit:null};
@@ -252,7 +266,7 @@ async function run([network,path,id],recentOnly=false){
   // Documented read-only lookup: POST /orders/by_uids is a query, not order creation.
   const rows=[];
   for(let i=0;i<sample.length;i+=128){const batch=await request(base+"v1/orders/by_uids",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(sample.slice(i,i+128))});if(!Array.isArray(batch))throw Error("unexpected batch response");rows.push(...batch);}
-  const selection={};const report=inspect(rows,sample,a.auction?.prices,selection);
+  const selection={prices:a.auction?.prices};const report=inspect(rows,sample,a.auction?.prices,selection);
   return {network,auctionId,status:"HISTORICAL_SAMPLE",auctionOrderCount:new Set(a.auction.orders.map(x=>x.toLowerCase())).size,...report,historicalState:network==="Arbitrum"?await auditArbitrumState(selection,a.auctionStartBlock,recentOnly):{status:"NOT_REQUESTED"},topWitnessHistory:await auditTop(base,selection,a.auctionStartBlock),rateGraph:rateGraph(rows,sample)};
  }catch(e){return {network,auctionId:id,status:"UNKNOWN",error:e.message};}
 }
@@ -340,7 +354,18 @@ function selfTest(){
  assert.equal(ranked.top.value,7n);
  assert.equal(new Set(ranked.shortlist.map(x=>x.key)).size,5);
  assert.equal(JSON.stringify(ranked.shortlist.map(x=>x.value.toString())),'["7","6","5","4","3"]');
- console.log(JSON.stringify({passed:65,sharedPriceGridCases:checked}));
+ const cappedA={s:100n,bq:80n,partial:true,a:token(1),cap:50n},cappedB={s:200n,bq:150n,partial:true,a:token(2),cap:100n};
+ const cw=partialWitness(cappedA,cappedB);
+ assert.ok(cw);
+ assert.ok(cw.legs.every(l=>l.fill<=l.order.cap));
+ assert.equal(partialWitness({...cappedA,cap:0n},cappedB),null);
+ assert.equal(partialWitness({...cappedA,partial:false},cappedB),null);
+ assert.equal(availableCap({...stateOrder,partial:true},90n,70n,50n,100),50n);
+ assert.equal(availableCap({...stateOrder,partial:false},90n,100n,0n,100),0n);
+ assert.equal(availableCap({...stateOrder,partial:true},100n,100n,0n,101),0n);
+ assert.equal(availableCap({...stateOrder,partial:true},100n,100n,101n,100),0n);
+ assert.equal(availableCap({...stateOrder,partial:true},100n,25n,0n,100),25n);
+ console.log(JSON.stringify({passed:74,sharedPriceGridCases:checked}));
 }
 async function main(){
  if(process.argv.includes("--self-test")){selfTest();return;}
