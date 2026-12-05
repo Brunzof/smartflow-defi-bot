@@ -26,12 +26,31 @@ jobs:
           git --git-dir="$RUNNER_TEMP/smartflow.git" -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
           test "$(git --git-dir="$RUNNER_TEMP/smartflow.git" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           mkdir -p smartflow_monitor
-          for file in monitor.py test_monitor.py health.py test_health.py; do
+          for file in monitor.py test_monitor.py health.py test_health.py beefy.py test_beefy.py; do
             git --git-dir="$RUNNER_TEMP/smartflow.git" show "$GITHUB_SHA:smartflow_monitor/$file" > "smartflow_monitor/$file"
           done
       - name: Unit tests (no external packages)
+        id: unit
         run: python3 -m unittest discover -s smartflow_monitor -v
       - name: Check protocol lifecycle on seven networks
-        run: python3 smartflow_monitor/health.py
-      - name: Read public blockchain history
-        run: python3 smartflow_monitor/monitor.py --live-read
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 smartflow_monitor/health.py | tee "$RUNNER_TEMP/pool-health.json"
+      - name: Scan only active-state PoolTogether pools
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          with open(os.path.join(os.environ['RUNNER_TEMP'],'pool-health.json')) as f:
+              records=json.load(f)['records']
+          supported={'base','optimism','gnosis'}
+          eligible=[r['network'] for r in records if r['status']=='ACTIVE_STATE_UNPROVEN' and r['network'] in supported]
+          print('Eligible supported pools:',eligible,flush=True)
+          if eligible:
+              sys.exit(subprocess.call([sys.executable,'smartflow_monitor/monitor.py','--live-read']+[a for n in eligible for a in ('--network',n)]))
+          print('Skipped: no supported pool with active-state evidence. No profit inference.')
+          PY
+      - name: Beefy independent read-only discovery
+        if: ${{ !cancelled() && steps.unit.outcome == 'success' }}
+        run: python3 smartflow_monitor/beefy.py
