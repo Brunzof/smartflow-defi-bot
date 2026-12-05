@@ -25,12 +25,54 @@ HARVEST='0x0e5c011e'+'0'*24+SIM_FROM[2:]
 PRICE_URL='https://coins.llama.fi/prices/current/coingecko:ethereum'
 MAX_AGE=900
 MAX_PROBES=12
-# Estimates exclude L1 data fees, possible operator fees, competition and conversion costs.
+OP_ORACLE='0x420000000000000000000000000000000000000f'
+OP_CHAINS=frozenset({'base','optimism'})
+L1_BOUND='0xf1c7a58b'
+OPERATOR='0x275aedd2'
+MODEL_UNSIGNED_BYTES=256
+MODEL_PRIORITY_WEI=10_000_000  # 0.01 gwei; scenario, not market recommendation
+MAX_GAS_BUDGET=36_000_000
+
+def abi_arg(selector,value):
+    return selector+format(value,'064x')
+
+def model_gas(gas):
+    if type(gas) is not int or not 21000<=gas<=30000000:raise ReadError('invalid gas estimate')
+    return (gas*120+99)//100
+
+def fee_scenario(chain,gas,base,raw,rpc,tag,price):
+    if chain not in OP_CHAINS:raise ReadError('OP fee model not supported on this chain')
+    budget=model_gas(gas)
+    if type(base) is not int or not 0<base<=10**14:raise ReadError('invalid base fee')
+    def oracle(selector,arg):
+        return word(rpc.call('eth_call',[{'to':OP_ORACLE,'data':abi_arg(selector,arg)},tag]))
+    l1=oracle(L1_BOUND,MODEL_UNSIGNED_BYTES)
+    operator=oracle(OPERATOR,budget)
+    if l1>10**18 or operator>10**18:raise ReadError('fee component outside model bounds')
+    execution=budget*(base+MODEL_PRIORITY_WEI)
+    total=execution+l1+operator
+    out={'gas_budget':budget,'assumed_unsigned_bytes':MODEL_UNSIGNED_BYTES,
+         'assumed_priority_wei':MODEL_PRIORITY_WEI,'gas_headroom_percent':20,
+         'l1_fee_bound_for_assumed_size_native':str(amount(l1)),
+         'operator_fee_scenario_native':str(amount(operator)),
+         'execution_fee_scenario_native':str(amount(execution)),
+         'network_fee_scenario_native':str(amount(total)),
+         'quote_minus_network_fee_scenario_native':str(amount(raw-total)),
+         'network_fee_scenario_usd':None,'quote_minus_network_fee_scenario_usd':None,
+         'status':'BELOW_MODELED_NETWORK_FEES' if raw<=total else 'ABOVE_MODELED_NETWORK_FEES_UNPROVEN'}
+    with localcontext() as ctx:
+        ctx.prec=100
+        if price is not None:
+            p=Decimal(price['usd_per_eth'])
+            out['network_fee_scenario_usd']=str(amount(total)*p)
+            out['quote_minus_network_fee_scenario_usd']=str(amount(raw-total)*p)
+    return out
 
 class EconomicsRPC(BeefyRPC):
     def __init__(self,chain,vault,strategy):
         super().__init__(chain,vault,strategy)
         self.token=WRAPPED[chain]
+        self.chain=chain
     def call(self,method,params):
         if method in ('eth_call','eth_estimateGas'):
             if not isinstance(params,list) or len(params)!=2 or not isinstance(params[0],dict):
@@ -42,6 +84,13 @@ class EconomicsRPC(BeefyRPC):
                 return self._request(method,params)
             if tx=={'from':SIM_FROM,'to':self.strategy,'data':HARVEST}:
                 return self._request(method,params)
+            if method=='eth_call' and self.chain in OP_CHAINS and set(tx)=={'to','data'} and tx['to']==OP_ORACLE:
+                data=tx['data']
+                if data==abi_arg(L1_BOUND,MODEL_UNSIGNED_BYTES):
+                    return self._request(method,params)
+                if isinstance(data,str) and re.fullmatch(OPERATOR+'[0-9a-f]{64}',data) and 21000<=int(data[10:],16)<=MAX_GAS_BUDGET:
+                    return self._request(method,params)
+                raise ReadError('oracle selector or argument forbidden')
             if method=='eth_estimateGas':raise ReadError('economic estimate forbidden')
         return super().call(method,params)
 
@@ -102,9 +151,10 @@ def evaluate(item,price=None,rpc=None):
          'reward_native_quote':str(amount(raw)),'reward_usd_quote':None,
          'simulation':'NOT_CHECKED','gas_units_estimated':None,'execution_base_fee_native':None,
          'execution_base_fee_usd':None,'quote_minus_base_fee_usd':None,
-         'total_cost_usd':None,'net_profit':None,'execution_authorized':False,
+         'total_cost_usd':None,'net_profit':None,'network_fee_scenario':None,'execution_authorized':False,
          'limitations':['native getter matches wrapped ETH; actual transfer unverified',
-                        'L1 data, operator, priority, failure, slippage and competition costs not included',
+                        'base fee fields exclude L1 data, operator and priority; separate scenario models these when supported',
+                        'scenario excludes failure, slippage, conversion and competition; reward and future costs may change',
                         'synthetic sender; no funded wallet or transaction']}
     with localcontext() as ctx:
         ctx.prec=100
@@ -128,6 +178,9 @@ def evaluate(item,price=None,rpc=None):
                 out['execution_base_fee_usd']=str(amount(cost)*p)
                 out['quote_minus_base_fee_usd']=str(amount(raw-cost)*p)
             if raw<=cost:out['status']='QUOTE_BELOW_ESTIMATED_BASE_FEE'
+            if chain in OP_CHAINS:
+                try:out['network_fee_scenario']=fee_scenario(chain,gas,base,raw,rpc,tag,price)
+                except (ReadError,ValueError,TypeError,KeyError) as ex:out['fee_scenario_error']=str(ex)
         except (ReadError,ValueError,TypeError,KeyError) as ex:
             out['simulation_or_estimate_error']=str(ex)
     header()
@@ -154,5 +207,5 @@ def main():
     print(json.dumps({'mode':'BEEFY_ECONOMICS_READ_ONLY','price':price,'price_error':price_error,
                       'candidates':len(candidates),'records':results,'verified_opportunities':None,
                       'realized_profit':None},indent=2))
-    return 2 if price is None or any(x['status']=='UNAVAILABLE' or 'simulation_or_estimate_error' in x for x in results) else 0
+    return 2 if price is None or any(x['status']=='UNAVAILABLE' or 'simulation_or_estimate_error' in x or 'fee_scenario_error' in x for x in results) else 0
 if __name__=='__main__':sys.exit(main())

@@ -8,9 +8,9 @@ ITEM={'id':'one','chain':'base','vault':V,'strategy':S,'block':100,'block_hash':
 PRICE={'usd_per_eth':'2000'}
 def abi(v):return '0x'+format(v,'064x')
 class Fake:
-    def __init__(self,native=None,gas=100000,base=10**9,fail=False,reorg=False,raw=10**15):
+    def __init__(self,native=None,gas=100000,base=10**9,fail=False,reorg=False,raw=10**15,oracle_fail=False):
         self.native=int(WRAPPED['base'],16) if native is None else native
-        self.gas=gas;self.base=base;self.fail=fail;self.reorg=reorg;self.raw=raw;self.headers=0
+        self.gas=gas;self.base=base;self.fail=fail;self.reorg=reorg;self.raw=raw;self.headers=0;self.oracle_fail=oracle_fail
     def call(self,m,p):
         if m=='eth_chainId':return hex(8453)
         if m=='eth_getBlockByNumber':
@@ -20,6 +20,11 @@ class Fake:
         if m=='eth_estimateGas':return hex(self.gas)
         if m=='eth_call':
             data=p[0]['data']
+            if p[0]['to']==OP_ORACLE:
+                if self.oracle_fail:raise ReadError('oracle unavailable')
+                if data==abi_arg(L1_BOUND,MODEL_UNSIGNED_BYTES):return abi(10**12)
+                if data==abi_arg(OPERATOR,model_gas(self.gas)):return abi(10**11)
+                raise AssertionError(data)
             if data==HARVEST:
                 if self.fail:raise ReadError('simulation reverted')
                 return '0x'
@@ -58,4 +63,19 @@ class Tests(unittest.TestCase):
     def test_no_value_override(self):
         r=EconomicsRPC('base',V,S)
         with self.assertRaises(ReadError):r.call('eth_call',[{'from':SIM_FROM,'to':S,'data':HARVEST,'value':'0x1'},'0x1'])
+    def test_fee_scenario(self):
+        r=evaluate(ITEM,PRICE,Fake());f=r['network_fee_scenario']
+        self.assertEqual(f['gas_budget'],120000)
+        self.assertEqual(Decimal(f['network_fee_scenario_native']),Decimal('0.0001223'))
+        self.assertEqual(f['status'],'ABOVE_MODELED_NETWORK_FEES_UNPROVEN');self.assertIsNone(r['net_profit'])
+    def test_fee_scenario_negative(self):
+        r=evaluate(ITEM,PRICE,Fake(base=10**11));self.assertEqual(r['network_fee_scenario']['status'],'BELOW_MODELED_NETWORK_FEES')
+    def test_fee_oracle_failure(self):
+        r=evaluate(ITEM,PRICE,Fake(oracle_fail=True));self.assertIsNone(r['network_fee_scenario']);self.assertIn('fee_scenario_error',r)
+    def test_oracle_argument_guard(self):
+        r=EconomicsRPC('base',V,S)
+        for data in [abi_arg(L1_BOUND,257),abi_arg(OPERATOR,36000001),'0xdeadbeef']:
+            with self.assertRaises(ReadError):r.call('eth_call',[{'to':OP_ORACLE,'data':data},'0x1'])
+    def test_other_chain_model_rejected(self):
+        with self.assertRaises(ReadError):fee_scenario('arbitrum',100000,10**9,10**15,Fake(),'0x1',PRICE)
 if __name__=='__main__':unittest.main()
