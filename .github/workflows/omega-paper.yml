@@ -32,6 +32,7 @@ jobs:
           node omega/scanner.cjs > omega-raw.json
           node omega/valuation.cjs omega-raw.json > omega-report.json
           node -e 'console.log(JSON.stringify(require("./omega-report.json").valuation));'
+          node -e 'const s=require("./omega-report.json").chainState; console.log(JSON.stringify({chainState:s.sourceStatus,checked:s.checked,eligible:s.eligible,block:s.block?.number,statuses:Object.values(s.orders).map(x=>x.status)}));'
           node -e 'const r=require("./omega-report.json"); for(const s of r.scans) console.log(JSON.stringify({scenario:s.scenario,received:s.received,accepted:s.accepted,examined:s.examined,candidates:s.candidateCount,rejected:s.rejected,netProfit:s.netProfit}));'
           node -e 'const r=require("./omega-report.json"); console.log("## Omega paper research — not realized profit"); for(const s of r.scans) console.log("- "+s.scenario+": "+s.received+" received, "+s.accepted+" accepted, "+s.examined+" combinations, "+s.candidateCount+" unverified candidates; rejected: "+JSON.stringify(s.rejected));' >> "$GITHUB_STEP_SUMMARY"
       - name: Retain JSON evidence
