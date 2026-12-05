@@ -1,8 +1,9 @@
-# SMARTFLOW Ω — Rapid MVP (read-only research)
- 
-Standalone Node.js 20+ modules, no dependencies, wallet, signing, transaction broadcasts, loans, or paid subscriptions. Never launch legacy repository bots for Omega.
- 
-## Run locally
+# SMARTFLOW Ω — research prototype (read-only)
+
+**Economic verdict: NO_GO_FOR_LIVE_CAPITAL.** This is a research prototype, not a profitable or production-ready solver. No real orders, signatures, wallet funding, transaction broadcasts, paid subscriptions, or legacy bot execution. No merge or permanent service enabled.
+
+## Reproduce the isolated research
+Node.js 20+ with no npm dependencies. Run only these isolated scripts:
 ```sh
 node omega/scanner.cjs --self-test
 node omega/valuation.cjs --self-test
@@ -10,26 +11,31 @@ node omega/dashboard.cjs --self-test
 node omega/census.cjs --self-test
 node omega/cow-census.cjs --self-test
 node omega/economics.cjs --self-test
-node omega/scanner.cjs > raw.json
-node omega/valuation.cjs raw.json > report.json
-node omega/census.cjs > census.json
-node omega/cow-census.cjs > cow-census.json
-node omega/economics.cjs census.json cow-census.json report.json > economics.json
-node omega/dashboard.cjs report.json > index.html
+node omega/receipt-audit.cjs --self-test
+node omega/fork-candidate.cjs --self-test
+node omega/monitor.cjs --self-test
+node omega/extended-cycles.cjs --self-test
+node omega/cow-historical-limits.cjs --self-test
+node omega/cow-historical-limits.cjs --recent-arbitrum
 ```
- 
-## Scope
-- UniswapX Ethereum Dutch V2: read-only page of at most 50 open orders, two- and three-order combinations, integer token amounts and common hypothetical time windows. Candidates remain UNVERIFIED_MATH_ONLY.
-- Partial Ethereum state checks: balance, allowance and Permit2 nonce bitmap, pinned to a block and rechecked for consistency. No complete signature verification or atomic settlement simulation.
-- DefiLlama USD price marks and PublicNode gas price. Quotes older than 15 minutes or low-confidence marks are rejected. Gas units are hypothetical, not measured execution gas. No verified net profit or entitlement to residual.
-- UniswapX market census on Ethereum, Arbitrum, Base and Unichain. Dutch V3 support is observation only, not netting.
-- CoW historical competition census on Ethereum, Gnosis, Arbitrum and Base. Public competition reports are not live order access, settlement eligibility or revenue. Solver participation rules remain an independent requirement.
-- Economics report deduplicates displayed candidate groups, separates repeated observations from historical order counts, and keeps decision NO_GO_FOR_LIVE_CAPITAL. No daily return extrapolation.
-- Arabic offline HTML dashboard for the latest sample and sample history. No continuous live web service.
- 
-## Cloud evidence
-The isolated branch workflow performs tests, collects three bounded snapshots and retains JSON and HTML for three days. No recurring schedule or permanent hosting is enabled. No merge or deployment of legacy code.
- 
-Confirmed run 47476215042: 70 synthetic assertions passed; three Ethereum snapshots returned zero orders; four UniswapX networks returned zero open orders in the census; CoW reports contained 5905 Ethereum, 245 Gnosis, 1082 Arbitrum and 2082 Base orders in separate historical competitions. These do not imply simultaneous executable opportunities.
- 
-The economics module adds 12 assertions pending CI at time of writing. Full atomic simulation, economic viability, surplus entitlement and access eligibility are unverified. Missing data is unknown, not zero profit. Never fund or deploy this research as a live trading system on the basis of these reports.
+The EVM lab is synthetic; its CI replay of a third-party historical settlement was local-only. A current UniswapX fork candidate has not been successfully simulated. See the pinned workflows and ACCEPTANCE.md for exact evidence.
+
+## Observed results as of 2026-12-05
+- 210 reported primary test/assertion checks across modules and EVM lab; 9,216 mathematical grid cases and 256 synthetic fuzz cases. Test counts are not an economic benchmark.
+- UniswapX Ethereum Dutch V2: 60/60 observations over ten minutes, 38 distinct hashes, zero observed candidates in the tested cycle classes.
+- Fixed CoW history: 1,781 sampled records across four networks; 33 mathematical partial-fill witnesses. The largest marked hypothetical residual (0.332954 ETH) is not solver revenue.
+- Latest three-auction research campaign: nine shortlisted pair observations, seven rejected, two partial state passes, two capacity-adjusted mathematical witnesses, zero verified settlements. Observations may share orders or recur across auctions.
+- Actual net profit unknown; no real transactions or real funds used. Reference residuals are not solver entitlement or earnings.
+
+## Evidence
+- [UniswapX monitor](https://github.com/Brunzof/smartflow-defi-bot/actions/runs/47478383044)
+- [Fixed historical valuation](https://github.com/Brunzof/smartflow-defi-bot/actions/runs/47530669724)
+- [Capacity-adjusted research](https://github.com/Brunzof/smartflow-defi-bot/actions/runs/47532123085)
+- [Three-auction campaign](https://github.com/Brunzof/smartflow-defi-bot/actions/runs/47532766955)
+- [Acceptance and blockers](ACCEPTANCE.md)
+
+## Scope and limits
+UniswapX scan uses public order data, bounded combinations, conservative and decay-end scenarios and partial state checks. It does not certify signatures or actual realizable execution. Valuation uses indicative prices and gas assumptions. Extended cycles are bounded diagnostics. CoW research uses public retrospective competition reports, original signed amounts and end-of-block state where available, not permissioned live auctions. The current program never produces or submits executable CoW solutions. The Arabic HTML dashboard is offline. Historical archives and free RPC can fail, including rate limiting. All missing evidence stays unknown.
+
+## Next legitimate gate
+Seek authorized non-settling Shadow access (currently Plasma according to official onboarding FAQ), and determine whether sponsorship or grant funding can cover all future upfront costs and liabilities. The current draft inquiry is [SPONSORSHIP-INQUIRY.md](SPONSORSHIP-INQUIRY.md). See [GRANT-RESEARCH.md](GRANT-RESEARCH.md) for a conditional research proposal; neither has been submitted. No staging, live settlement, signing, identity disclosure, agreement acceptance, or wallet use is authorized. No automatic seven-day monitoring is active. Future work must establish fee-aware simulated settlements and sustainable economics under competition, not just increase test counts.
