@@ -30,7 +30,7 @@ function partialWitness(x,y){
    const minP=ceilDiv(q*b.bq,b.s);
    if(p<minP||(p===minP&&q===minQ))continue;
    if(p===a.s&&q===b.s)continue;
-   return {p,q,minP,minQ};
+   return {p,q,minP,minQ,residuals:[[a.a,p-minP],[b.a,q-minQ]]};
   }
   return null;
  }
@@ -69,7 +69,29 @@ function rateGraph(rows,requested,budget=1000000){
  }
  return {status:truncated?"SEARCH_TRUNCATED":"RATE_RELAXATION_COMPLETE",eligibleOrders:eligible,distinctTokens:tokens.length,bestDirectedEdges:edges.size,relaxationSteps:steps,budget,completedStarts,positiveClosedWalkStartsByLength:Object.fromEntries(found.slice(1).map((n,i)=>[i+2,n])),positiveRateWalkObserved:found.some(x=>x>0),economicProfit:null,atomicSimulation:"NOT_PERFORMED"};
 }
-function inspect(rows,requested){
+// Reference prices are native atoms per token atom scaled by 1e18, not cash proceeds.
+// Benchmark only: with a shared reciprocal price and zero fees, rounding up both sell
+// outputs precludes a positive nonnegative two-token residual. Directional pricing
+// and actual dynamic fee/reward rules are NOT modeled by this benchmark.
+function sharedPriceBenchmark(p,q,num,den){
+ if([p,q,num,den].some(x=>typeof x!=="bigint"||x<=0n))throw Error("invalid benchmark");
+ const outQ=ceilDiv(p*num,den),outP=ceilDiv(q*den,num);
+ return {a:p-outP,b:q-outQ};
+}
+function referenceValue(w,prices){
+ let total=0n;
+ for(const [token,amount] of w.residuals){
+  if(amount===0n)continue;
+  if(!token||amount<0n||!qty(prices?.[token]))return null;
+  total+=amount*BigInt(prices[token]);
+ }
+ return total/10n**18n;
+}
+function valueSummary(values,missing){
+ const sorted=values.slice().sort((a,b)=>a<b?-1:a>b?1:0);
+ return {pricedWitnessPairs:sorted.length,unpricedWitnessPairs:missing,maximumReferenceResidualNativeAtoms:sorted.length?sorted.at(-1).toString():null,medianLowerReferenceResidualNativeAtoms:sorted.length?sorted[Math.floor((sorted.length-1)/2)].toString():null,zeroRoundedNativeAtomValues:sorted.filter(x=>x===0n).length,sharedReciprocalZeroFeeSellBenchmark:"NO_POSITIVE_NONNEGATIVE_RESIDUAL",directionalPriceAndFeeCompliance:"NOT_VERIFIED",solverRevenue:null,netProfit:null};
+}
+function inspect(rows,requested,prices={}){
  if(!Array.isArray(rows))throw Error("unexpected batch response");
  const allowed=new Set(requested),seen=new Set(),dupes=new Set(),valid=[],partial=[],reject={};let errors=0;
  const no=k=>{reject[k]=(reject[k]||0)+1;};
@@ -95,13 +117,13 @@ function inspect(rows,requested){
   if(x.s*y.s>=x.bq*y.bq)limitCompatible++;
   if(x.s>=y.bq&&y.s>=x.bq){fullAmountNonnegative++;if(x.s>y.bq||y.s>x.bq)positiveResidual++;}
  }
- let partialReciprocalPairs=0,partialLimitCompatiblePairs=0,partialPositiveWitnessPairs=0;
+ let partialReciprocalPairs=0,partialLimitCompatiblePairs=0,partialPositiveWitnessPairs=0,unpriced=0;const values=[];
  for(let i=0;i<partial.length;i++)for(let j=i+1;j<partial.length;j++){
   const x=partial[i],y=partial[j];if(x.a!==y.b||x.b!==y.a||x.owner===y.owner||(!x.partial&&!y.partial))continue;
   partialReciprocalPairs++;if(x.s*y.s>=x.bq*y.bq)partialLimitCompatiblePairs++;
-  if(partialWitness(x,y))partialPositiveWitnessPairs++;
+  const w=partialWitness(x,y);if(w){partialPositiveWitnessPairs++;const v=referenceValue(w,prices);if(v===null)unpriced++;else values.push(v);}
  }
- return {eligibleIncludingPartial:partial.length,partialReciprocalPairs,partialLimitCompatiblePairs,partialPositiveWitnessPairs,requested:requested.length,returned:rows.length,matchedUnique:seen.size,missing:requested.length-seen.size,reportedErrors:errors,eligibleOriginalOrders:valid.length,rejected:reject,reciprocalPairs:reciprocal,limitCompatiblePairs:limitCompatible,fullAmountNonnegativePairs:fullAmountNonnegative,positiveOriginalAmountResidualPairs:positiveResidual};
+ return {referenceResidual:valueSummary(values,unpriced),eligibleIncludingPartial:partial.length,partialReciprocalPairs,partialLimitCompatiblePairs,partialPositiveWitnessPairs,requested:requested.length,returned:rows.length,matchedUnique:seen.size,missing:requested.length-seen.size,reportedErrors:errors,eligibleOriginalOrders:valid.length,rejected:reject,reciprocalPairs:reciprocal,limitCompatiblePairs:limitCompatible,fullAmountNonnegativePairs:fullAmountNonnegative,positiveOriginalAmountResidualPairs:positiveResidual};
 }
 async function request(url,options={}){
  const r=await fetch(url,{...options,redirect:"error",signal:AbortSignal.timeout(20000),headers:{accept:"application/json",...(options.headers??{})}});
@@ -117,7 +139,7 @@ async function run([network,path,id]){
   // Documented read-only lookup: POST /orders/by_uids is a query, not order creation.
   const rows=[];
   for(let i=0;i<sample.length;i+=128){const batch=await request(base+"v1/orders/by_uids",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(sample.slice(i,i+128))});if(!Array.isArray(batch))throw Error("unexpected batch response");rows.push(...batch);}
-  return {network,auctionId:id,status:"HISTORICAL_SAMPLE",auctionOrderCount:new Set(a.auction.orders.map(x=>x.toLowerCase())).size,...inspect(rows,sample),rateGraph:rateGraph(rows,sample)};
+  return {network,auctionId:id,status:"HISTORICAL_SAMPLE",auctionOrderCount:new Set(a.auction.orders.map(x=>x.toLowerCase())).size,...inspect(rows,sample,a.auction?.prices),rateGraph:rateGraph(rows,sample)};
  }catch(e){return {network,auctionId:id,status:"UNKNOWN",error:e.message};}
 }
 function selfTest(){
@@ -157,10 +179,23 @@ function selfTest(){
  assert.equal(graph(tri,1).status,"SEARCH_TRUNCATED");
  assert.equal(graph(tri).economicProfit,null);
  assert.equal(graph([...tri,tri[0]]).eligibleOrders,2);
- console.log(JSON.stringify({passed:28}));
+ const mark="1000000000000000000",w={residuals:[[token(1),2n],[token(2),3n]]};
+ assert.equal(referenceValue(w,{[token(1)]:mark,[token(2)]:mark}),5n);
+ assert.equal(referenceValue(w,{[token(1)]:mark}),null);
+ assert.equal(referenceValue({residuals:[[token(1),0n],[token(2),3n]]},{[token(2)]:mark}),3n);
+ assert.equal(referenceValue(w,{[token(1)]:"0",[token(2)]:mark}),null);
+ assert.equal(valueSummary([4n,2n,8n],1).medianLowerReferenceResidualNativeAtoms,"4");
+ assert.equal(valueSummary([],1).maximumReferenceResidualNativeAtoms,null);
+ assert.equal(valueSummary([1n],0).solverRevenue,null);
+ assert.deepEqual(sharedPriceBenchmark(100n,50n,1n,2n),{a:0n,b:0n});
+ assert.deepEqual(sharedPriceBenchmark(100n,49n,1n,2n),{a:2n,b:-1n});
+ assert.throws(()=>sharedPriceBenchmark(1n,1n,0n,1n));
+ let checked=0;for(let p=1n;p<=12n;p++)for(let q=1n;q<=12n;q++)for(let n=1n;n<=8n;n++)for(let d=1n;d<=8n;d++){const r=sharedPriceBenchmark(p,q,n,d);assert.ok(!(r.a>=0n&&r.b>=0n&&(r.a>0n||r.b>0n)));checked++;}
+ assert.equal(checked,9216);
+ console.log(JSON.stringify({passed:39,sharedPriceGridCases:checked}));
 }
 async function main(){
  if(process.argv.includes("--self-test")){selfTest();return;}
- console.log(JSON.stringify({mode:"FIXED_HISTORICAL_ORIGINAL_LIMIT_DIAGNOSTIC",sampledAt:new Date().toISOString(),liveOrders:false,simulationPerformed:false,profitMeasured:false,limitations:["Sample of at most 512 sorted UID-spaced original order records per fixed historical auction, not representative of full order book","Original signed amounts do not reconstruct remaining quantities, balances, validity, fees or executable auction state","Compatible limits and positive residuals are mathematical diagnostics, not solver revenue; no execution eligibility established","Partial witnesses use rounded-up proportional minimum receipts and original caps, at least one actual partial fill, and bounded probes. No uniform clearing-price, remaining amount, fee or settlement verification; a missed witness is not proof of infeasibility." ,"Rate graph is an optimistic exact-ratio relaxation over original buy and sell limits, up to six edges. Positive closed walks can repeat edges and do not establish feasible settlements; no positive walk in a completed sample excludes only that relaxed sampled cycle class."],networks:await Promise.all(cases.map(run))},null,2));
+ console.log(JSON.stringify({mode:"FIXED_HISTORICAL_ORIGINAL_LIMIT_DIAGNOSTIC",sampledAt:new Date().toISOString(),liveOrders:false,simulationPerformed:false,profitMeasured:false,limitations:["Reference residuals are hypothetical values using the historical auction price marks, not receipts; values are not summed across overlapping pairs. A common reciprocal zero-fee sell benchmark is not the current directional fee-aware CoW protocol.","Sample of at most 512 sorted UID-spaced original order records per fixed historical auction, not representative of full order book","Original signed amounts do not reconstruct remaining quantities, balances, validity, fees or executable auction state","Compatible limits and positive residuals are mathematical diagnostics, not solver revenue; no execution eligibility established","Partial witnesses use rounded-up proportional minimum receipts and original caps, at least one actual partial fill, and bounded probes. No uniform clearing-price, remaining amount, fee or settlement verification; a missed witness is not proof of infeasibility." ,"Rate graph is an optimistic exact-ratio relaxation over original buy and sell limits, up to six edges. Positive closed walks can repeat edges and do not establish feasible settlements; no positive walk in a completed sample excludes only that relaxed sampled cycle class."],networks:await Promise.all(cases.map(run))},null,2));
 }
 main().catch(e=>{console.error(e.message);process.exitCode=1;});
