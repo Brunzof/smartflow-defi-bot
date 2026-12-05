@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - name: Fetch only the two monitor files at the triggering commit
+      - name: Fetch only approved monitor files at the triggering commit
         shell: bash
         run: |
           set -euo pipefail
@@ -26,10 +26,12 @@ jobs:
           git --git-dir="$RUNNER_TEMP/smartflow.git" -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
           test "$(git --git-dir="$RUNNER_TEMP/smartflow.git" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           mkdir -p smartflow_monitor
-          for file in monitor.py test_monitor.py; do
+          for file in monitor.py test_monitor.py health.py test_health.py; do
             git --git-dir="$RUNNER_TEMP/smartflow.git" show "$GITHUB_SHA:smartflow_monitor/$file" > "smartflow_monitor/$file"
           done
       - name: Unit tests (no external packages)
         run: python3 -m unittest discover -s smartflow_monitor -v
+      - name: Check protocol lifecycle on seven networks
+        run: python3 smartflow_monitor/health.py
       - name: Read public blockchain history
         run: python3 smartflow_monitor/monitor.py --live-read

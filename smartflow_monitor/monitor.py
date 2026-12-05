@@ -61,6 +61,8 @@ class RPC:
     def call(self, method, params):
         if method not in ALLOWED:
             raise ReadError('RPC method forbidden')
+        return self._request(method, params)
+    def _request(self, method, params):
         body = json.dumps({'jsonrpc':'2.0','id':1,'method':method,'params':params}).encode()
         req = urllib.request.Request(self.url, body, {'Content-Type':'application/json','User-Agent':'SmartFlow-readonly/0.1'})
         try:
