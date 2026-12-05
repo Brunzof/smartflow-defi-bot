@@ -1,0 +1,62 @@
+name: Omega recent published Arbitrum auction
+on:
+  push:
+    branches: [smartflow-omega-rapid-mvp]
+    paths: ['.github/workflows/omega-recent-arbitrum.yml', 'omega/cow-historical-limits.cjs']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: omega-recent-arbitrum
+  cancel-in-progress: true
+jobs:
+  observe:
+    if: github.repository == 'Brunzof/smartflow-defi-bot' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Fetch exact isolated read-only source
+        run: |
+          git init -q
+          git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir -p omega evidence
+          git show FETCH_HEAD:omega/cow-historical-limits.cjs > omega/cow-historical-limits.cjs
+      - name: Test research arithmetic and freshness gate
+        run: node omega/cow-historical-limits.cjs --self-test
+      - name: Bounded three-auction evidence campaign
+        run: |
+          for i in 1 2 3; do
+            if ! timeout 80 node omega/cow-historical-limits.cjs --recent-arbitrum > "evidence/sample-$i.json"; then
+              printf '{"report":{"status":"UNKNOWN","error":"sample process failed or timed out"}}\n' > "evidence/sample-$i.json"
+            fi
+            if [ "$i" != 3 ]; then sleep 60; fi
+          done
+          node <<'JS' | tee "$GITHUB_STEP_SUMMARY"
+          const fs=require("node:fs");
+          const reports=[1,2,3].map(i=>JSON.parse(fs.readFileSync("evidence/sample-"+i+".json","utf8")).report);
+          const distinct=new Map();
+          let duplicates=0,unknownSamples=0;
+          for(const r of reports){
+            if(!Number.isSafeInteger(r?.auctionId)||r.status!=="HISTORICAL_SAMPLE"){unknownSamples++;continue;}
+            if(distinct.has(r.auctionId)){duplicates++;continue;}
+            distinct.set(r.auctionId,r);
+          }
+          let selected=0,rejected=0,passed=0,unknown=0,capacityWitnesses=0,unavailableStates=0;
+          for(const r of distinct.values()){
+            const q=r.historicalState?.shortlist;
+            if(!q){if(r.historicalState?.status!=="NO_WITNESS")unavailableStates++;continue;}
+            selected+=q.selected;rejected+=q.rejected;passed+=q.passed;unknown+=q.unknown;capacityWitnesses+=q.capacityAdjustedWitnesses??0;
+          }
+          const summary={mode:"BOUNDED_RECENT_PUBLIC_AUCTION_CAMPAIGN",attempted:reports.length,distinctAuctions:distinct.size,duplicateAuctionSamples:duplicates,unknownSamples,unavailableStates,selectedPairObservations:selected,rejectedPairObservations:rejected,partialStatePassObservations:passed,unknownPairObservations:unknown,capacityAdjustedWitnessObservations:capacityWitnesses,atomicSettlementsVerified:0,netProfit:null,decision:"NO_GO_FOR_LIVE_CAPITAL",limitations:["Pairs may overlap across different auctions; counts are observations not independent settlements","Recent published competitions are retrospective, not authorized live access","State checks do not prove execution or revenue"]};
+          fs.writeFileSync("evidence/recent-arbitrum.json",JSON.stringify(summary,null,2));
+          console.log(JSON.stringify(summary));
+          JS
+      - name: Preserve aggregate evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: omega-recent-arbitrum
+          path: evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14

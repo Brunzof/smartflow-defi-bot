@@ -1,0 +1,188 @@
+name: Omega paper research smoke test
+on:
+  push:
+    branches: [smartflow-omega-rapid-mvp]
+    paths: ['omega/**', '.github/workflows/omega-paper.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: omega-paper-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch only standalone Omega source at exact commit
+        run: |
+          git init -q
+          git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir -p omega evidence
+          for file in scanner valuation dashboard census cow-census economics receipt-audit; do git show "FETCH_HEAD:omega/$file.cjs" > "omega/$file.cjs"; done
+      - name: Verify standalone modules
+        run: |
+          node --version
+          node omega/scanner.cjs --self-test
+          node omega/valuation.cjs --self-test
+          node omega/dashboard.cjs --self-test
+          node omega/census.cjs --self-test
+          node omega/cow-census.cjs --self-test
+          node omega/economics.cjs --self-test
+          node omega/receipt-audit.cjs --self-test
+      - name: Collect three bounded live snapshots
+        run: |
+          for i in 1 2 3; do
+            node omega/scanner.cjs > "$RUNNER_TEMP/omega-raw.json"
+            node omega/valuation.cjs "$RUNNER_TEMP/omega-raw.json" > "evidence/report-$i.tmp"
+            mv "evidence/report-$i.tmp" "evidence/report-$i.json"
+            node -e 'const r=require("./"+process.argv[1]); console.log(JSON.stringify({snapshot:r.retrievedAt,chain:r.chainState.sourceStatus,checked:r.chainState.checked,price:r.valuation.priceSourceStatus,gas:r.valuation.gasSourceStatus,scans:r.scans.map(s=>({scenario:s.scenario,received:s.received,accepted:s.accepted,examined:s.examined,candidates:s.candidateCount,rejected:s.rejected}))}));' "evidence/report-$i.json"
+            if [ "$i" -lt 3 ]; then sleep 10; fi
+          done
+      - name: Read-only multi-chain market census
+        run: |
+          node omega/census.cjs > evidence/census.json
+          node -e 'const r=require("./evidence/census.json");for(const {hashes,...n} of r.networks)console.log(JSON.stringify(n));'
+          node -e 'const r=require("./evidence/census.json");console.log("## Market census (not executable opportunities)");for(const n of r.networks)console.log("- "+n.network+": "+n.status+", unique open orders "+(n.uniqueOpen??"unknown"));' >> "$GITHUB_STEP_SUMMARY"
+      - name: Public CoW competition census
+        run: |
+          node omega/cow-census.cjs > evidence/cow-census.json
+          node -e 'const r=require("./evidence/cow-census.json");for(const n of r.networks)console.log(JSON.stringify(n));'
+          node -e 'const r=require("./evidence/cow-census.json");console.log("## Historical CoW competitions (not live orders or profit)");for(const n of r.networks)console.log("- "+n.network+": "+n.status+", auction orders "+(n.uniqueAuctionOrders??"unknown")+", known solvers "+(n.uniqueKnownSolvers??"unknown"));' >> "$GITHUB_STEP_SUMMARY"
+      - name: Audit historical CoW settlement receipts
+        run: |
+          node omega/receipt-audit.cjs evidence/cow-census.json > evidence/receipt-audit.json
+          node -e 'const r=require("./evidence/receipt-audit.json");for(const n of r.networks)console.log(JSON.stringify(n));'
+          node -e 'const r=require("./evidence/receipt-audit.json");console.log("## Historical receipt audit (not replay or profit)");for(const n of r.networks)console.log("- "+n.network+": "+n.status+", observed settlement receipts "+n.receipts.filter(x=>x.status==="SETTLEMENT_EVENT_OBSERVED").length);' >> "$GITHUB_STEP_SUMMARY"
+      - name: Economic evidence gate
+        run: |
+          node omega/economics.cjs evidence/census.json evidence/cow-census.json evidence/report-*.json > evidence/economics.json
+          node -e 'const r=require("./evidence/economics.json"); console.log(JSON.stringify({decision:r.decision,priority:r.researchPriority,samples:r.samples,observations:r.orderObservations,candidates:r.distinctDisplayedCandidateGroups,historicalOrders:r.historicalOrderCountAcrossAuctions,expectedDailyProfit:r.expectedDailyProfit}));'
+          node -e 'const r=require("./evidence/economics.json"); console.log("## Economic evidence gate"); console.log("- "+r.decision); for(const b of r.blockers) console.log("- "+b);' >> "$GITHUB_STEP_SUMMARY"
+      - name: Build offline Arabic dashboard
+        if: always()
+        run: |
+          shopt -s nullglob
+          reports=(evidence/report-*.json)
+          if [ "${#reports[@]}" -eq 0 ]; then exit 1; fi
+          node omega/dashboard.cjs "${reports[@]}" > evidence/index.html
+          node -e 'for(const p of process.argv.slice(1)){const r=require("./"+p);const s=r.scans.find(x=>x.scenario==="conservative");console.log("- "+r.retrievedAt+": "+s.received+" received, "+s.accepted+" accepted, "+s.candidateCount+" unverified candidates; realized profit not measured");}' "${reports[@]}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain reports and dashboard
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: omega-paper-report
+          path: |
+            evidence/report-*.json
+            evidence/index.html
+            evidence/census.json
+            evidence/cow-census.json
+            evidence/economics.json
+            evidence/receipt-audit.json
+          if-no-files-found: warn
+          retention-days: 3
+  evm-lab:
+    name: Synthetic EVM atomicity laboratory
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Fetch exact synthetic laboratory source
+        run: |
+          git init -q
+          git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/omega-lab/test" "$RUNNER_TEMP/omega-lab/src"
+          git show FETCH_HEAD:omega/evm/NettingLab.t.sol > "$RUNNER_TEMP/omega-lab/test/NettingLab.t.sol"
+          git show FETCH_HEAD:omega/evm/UniswapXForkCandidate.t.sol > "$RUNNER_TEMP/omega-lab/test/UniswapXForkCandidate.t.sol"
+          for file in scanner fork-candidate; do git show "FETCH_HEAD:omega/$file.cjs" > "$RUNNER_TEMP/omega-lab/$file.cjs"; done
+          printf '[profile.default]\nsolc_version = "0.8.28"\nsrc = "src"\ntest = "test"\nfs_permissions = [{ access = "read", path = "./candidate.json" }]\n[profile.default.fuzz]\nruns = 256\n' > "$RUNNER_TEMP/omega-lab/foundry.toml"
+      - name: Install checksum-pinned Foundry release
+        run: |
+          mkdir -p "$RUNNER_TEMP/omega-tools"
+          curl --fail --silent --show-error --location --max-time 120 https://github.com/foundry-rs/foundry/releases/download/v1.4.4/foundry_v1.4.4_linux_amd64.tar.gz -o "$RUNNER_TEMP/foundry.tar.gz"
+          echo "22ba110a40e4de7791b007b08284e7b038c6bd4ce141b7ac34b5accec04f71a4  $RUNNER_TEMP/foundry.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/foundry.tar.gz" -C "$RUNNER_TEMP/omega-tools" forge
+          "$RUNNER_TEMP/omega-tools/forge" --version
+      - name: Run local EVM tests only
+        run: |
+          set -o pipefail
+          cd "$RUNNER_TEMP/omega-lab"
+          "$RUNNER_TEMP/omega-tools/forge" test --match-contract NettingLabTest -vv --fuzz-seed 12345 | tee "$RUNNER_TEMP/omega-evm-evidence.txt"
+      - name: Compile real reactor fork harness and attempt one current candidate
+        run: |
+          cd "$RUNNER_TEMP/omega-lab"
+          umask 077
+          trap 'rm -f candidate.json fork-private.txt' EXIT
+          "$RUNNER_TEMP/omega-tools/forge" build
+          node fork-candidate.cjs --self-test
+          if ! node fork-candidate.cjs candidate.json; then
+            echo "CAPTURE_UNAVAILABLE; actual candidate simulation NOT_PERFORMED" | tee "$RUNNER_TEMP/omega-fork-verdict.txt"
+          elif [ ! -f candidate.json ]; then
+            echo "NO_ELIGIBLE_CURRENT_CANDIDATE; actual candidate simulation NOT_PERFORMED" | tee "$RUNNER_TEMP/omega-fork-verdict.txt"
+          elif OMEGA_CASE_PATH=./candidate.json timeout 90 "$RUNNER_TEMP/omega-tools/forge" test --match-contract UniswapXForkCandidateTest -q > fork-private.txt 2>&1; then
+            echo "LOCAL_REACTOR_CANDIDATE_TEST_PASSED; no measured net profit or broadcast" | tee "$RUNNER_TEMP/omega-fork-verdict.txt"
+          else
+            echo "LOCAL_REACTOR_CANDIDATE_TEST_NOT_VERIFIED" | tee "$RUNNER_TEMP/omega-fork-verdict.txt"
+          fi
+          cat "$RUNNER_TEMP/omega-fork-verdict.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain synthetic EVM evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: omega-synthetic-evm-evidence
+          path: |
+            ${{ runner.temp }}/omega-evm-evidence.txt
+            ${{ runner.temp }}/omega-fork-verdict.txt
+          if-no-files-found: warn
+          retention-days: 3
+  historical-replay:
+    name: Gnosis historical read-only replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Install checksum-pinned Cast
+        run: |
+          mkdir -p "$RUNNER_TEMP/omega-replay"
+          curl --fail --silent --show-error --location --max-time 120 https://github.com/foundry-rs/foundry/releases/download/v1.4.4/foundry_v1.4.4_linux_amd64.tar.gz -o "$RUNNER_TEMP/replay-foundry.tar.gz"
+          echo "22ba110a40e4de7791b007b08284e7b038c6bd4ce141b7ac34b5accec04f71a4  $RUNNER_TEMP/replay-foundry.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/replay-foundry.tar.gz" -C "$RUNNER_TEMP/omega-replay" cast
+          "$RUNNER_TEMP/omega-replay/cast" --version
+      - name: Replay previously mined Gnosis settlement locally
+        env:
+          TX: "0xe9fbcbba93bd2b7dc474ba7422b28de537c9e8d9e5157106a049e5de592f6cda"
+          EXPECTED_GAS: "734162"
+        run: |
+          cd "$RUNNER_TEMP/omega-replay"
+          export NO_COLOR=1
+          RPC="https://rpc.gnosischain.com"
+          if ! timeout 20 ./cast chain-id --rpc-url "$RPC" > chain.txt 2> chain-error.txt || [ "$(cat chain.txt)" != 100 ]; then
+            echo "REPLAY_UNAVAILABLE: chain identity not confirmed" | tee verdict.txt
+            exit 0
+          fi
+          set +e
+          timeout 120 ./cast run "$TX" --rpc-url "$RPC" > replay.txt 2>&1
+          rc=$?
+          set -e
+          printf 'exit=%s\nexpected_historical_gas=%s\n' "$rc" "$EXPECTED_GAS" > verdict.txt
+          if [ "$rc" -eq 0 ] && grep -Eq '^Transaction successfully executed\.?$' replay.txt; then
+            echo "LOCAL_REPLAY_SUCCESS" >> verdict.txt
+            gas="$(sed -nE 's/^Gas used: ([0-9]+)$/\1/p' replay.txt | tail -n 1)"
+            printf 'reported_local_gas=%s\n' "$gas" >> verdict.txt
+            if [ "$gas" = "$EXPECTED_GAS" ]; then echo "GAS_MATCH" >> verdict.txt; else echo "GAS_MATCH_NOT_ESTABLISHED" >> verdict.txt; fi
+          else
+            echo "REPLAY_NOT_VERIFIED" >> verdict.txt
+          fi
+          cat verdict.txt
+          tail -n 15 replay.txt | cut -c1-300
+          printf '## Historical replay (not Omega settlement or profit)\n\n' >> "$GITHUB_STEP_SUMMARY"
+          cat verdict.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve replay evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: omega-historical-replay
+          path: |
+            ${{ runner.temp }}/omega-replay/*.txt
+          if-no-files-found: warn
+          retention-days: 3

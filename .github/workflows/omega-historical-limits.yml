@@ -1,0 +1,38 @@
+name: Omega historical limit research
+on:
+  push:
+    branches: [smartflow-omega-rapid-mvp]
+    paths: ['.github/workflows/omega-historical-limits.yml', 'omega/cow-historical-limits.cjs']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: omega-historical-limits
+  cancel-in-progress: true
+jobs:
+  research:
+    if: github.repository == 'Brunzof/smartflow-defi-bot' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Fetch exact historical research source
+        run: |
+          git init -q
+          git fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Brunzof/smartflow-defi-bot.git "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir -p omega evidence
+          git show FETCH_HEAD:omega/cow-historical-limits.cjs > omega/cow-historical-limits.cjs
+      - name: Validate original-limit arithmetic
+        run: node omega/cow-historical-limits.cjs --self-test
+      - name: Query fixed published historical auctions only
+        run: |
+          node omega/cow-historical-limits.cjs > evidence/historical-limits.json
+          node -e 'const r=require("./evidence/historical-limits.json");for(const n of r.networks)console.log(JSON.stringify(n));console.log("## Historical original-limit research (not live orders or profit)");for(const n of r.networks)console.log("- "+n.network+": "+n.status+", reciprocal pairs "+(n.reciprocalPairs??"unknown")+", positive original-amount residual pairs "+(n.positiveOriginalAmountResidualPairs??"unknown"));' | tee "$GITHUB_STEP_SUMMARY"
+      - name: Retain aggregate evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: omega-historical-limits
+          path: evidence/historical-limits.json
+          retention-days: 3
+          if-no-files-found: warn
